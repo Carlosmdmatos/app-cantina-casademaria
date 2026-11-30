@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "cantina-teste",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/servidor-teste.js"],
+      "port": 8080
+    }
+  ]
+}

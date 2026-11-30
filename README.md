@@ -1,0 +1,76 @@
+# App de Vendas da Cantina
+
+PWA (aplicativo que se instala pela página) para registrar vendas, fichas de reserva e o fechamento diário da cantina.
+Funciona sem internet e envia as vendas quando a conexão volta.
+
+- **Especificação completa:** [docs/especificacao-app-cantina.md](docs/especificacao-app-cantina.md)
+- **Front end:** HTML, CSS e JS puros, publicado no GitHub Pages.
+- **Back end:** Google Apps Script ([apps-script/Code.gs](apps-script/Code.gs)) gravando numa Google Planilha.
+
+## Estrutura
+
+```
+index.html, styles.css, app.js   telas, carrinho, fila sem internet e área de administrador
+config.js                         URL do Apps Script
+sw.js                             service worker (cache para uso sem internet)
+manifest.webmanifest, icones/     instalação na tela inicial
+apps-script/Code.gs               back end (copiar para o Apps Script)
+tools/servidor-teste.js           servidor local que simula o Google, para testar no computador
+tools/teste-api.js                testes automáticos da API
+docs/                             especificação
+```
+
+## Implantação do back end (Google)
+
+Faça com a conta Google que vai ser dona dos dados.
+
+1. Crie uma Google Planilha chamada **Cantina - Vendas**.
+2. Na planilha: **Extensões → Apps Script**. Apague o conteúdo do arquivo `Código.gs` e cole todo o conteúdo de
+   [apps-script/Code.gs](apps-script/Code.gs). Salve (ícone de disquete).
+3. No Apps Script, **Configurações do projeto** (engrenagem à esquerda) → **Fuso horário** → `(GMT-03:00) São Paulo`.
+4. Volte ao **Editor** (`< >`), escolha a função `configurarPlanilha` na lista ao lado de **Executar** e clique em **Executar**.
+   O Google vai pedir autorização: **Revisar permissões** → escolha sua conta → **Avançado** → **Acessar (não seguro)** → **Permitir**.
+   (O aviso aparece porque o script é seu e não foi publicado na loja do Google.)
+   Isso cria as abas e o cardápio inicial.
+5. **Configurações do projeto → Propriedades do script → Adicionar propriedade de script**:
+   - `NOVO_ADMIN_USUARIO` = o usuário do primeiro administrador
+   - `NOVO_ADMIN_SENHA` = a senha dele (mínimo 6 caracteres)
+
+   Salve, volte ao Editor e execute `criarPrimeiroAdmin`. As duas propriedades são apagadas sozinhas.
+6. **Implantar → Nova implantação** → engrenagem → **App da Web**:
+   - Executar como: **Eu**
+   - Quem pode acessar: **Qualquer pessoa**
+
+   Clique em **Implantar** e copie a **URL do app da Web** (termina em `/exec`).
+7. Cole a URL em [config.js](config.js), no lugar de `COLE_AQUI_A_URL_DO_APPS_SCRIPT`, aumente `VERSAO` em [sw.js](sw.js)
+   (ex.: `cantina-v2`) e publique (commit + push).
+
+Para testar a URL, abra-a no navegador: deve aparecer `{"ok":true,"dados":{"servico":"cantina",...}}`.
+
+**Ao mudar o `Code.gs` depois:** cole o código novo, salve e faça **Implantar → Gerenciar implantações → lápis (Editar) →
+Versão: Nova versão → Implantar**. A URL continua a mesma. Sem isso, a URL continua rodando o código antigo.
+
+## Instalação nos celulares
+
+1. Abra o endereço do GitHub Pages no **Chrome** do celular.
+2. Menu ⋮ → **Adicionar à tela inicial** (ou **Instalar app**).
+3. Abra o app pelo ícone → **Configurar aparelho** → login de administrador → nome e ponto (P1 ou P2) → **Autorizar**.
+
+Para trocar um celular perdido: na área de administrador, aba **Aparelhos**, toque em **Revogar**.
+
+## Publicando mudanças no app
+
+Sempre que mudar `index.html`, `app.js`, `styles.css` ou `config.js`, aumente `VERSAO` em `sw.js`.
+Os celulares pegam a versão nova na segunda vez que o app é aberto com internet.
+
+## Testar no computador
+
+Precisa do Node.js.
+
+```
+node tools/servidor-teste.js
+```
+
+Abra http://localhost:8080. Usuário de teste: `admin`, senha `admin123` (só existe nesse servidor local; os dados somem ao fechar).
+Em outro terminal, `node tools/teste-api.js` roda os testes automáticos da API (com o servidor recém-iniciado).
+A planilha simulada pode ser vista em http://localhost:8080/planilha.
