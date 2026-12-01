@@ -83,8 +83,10 @@ Os celulares recebem as mudanças em até 10 minutos, ou na hora ao tocar em "En
 
 ## Publicando mudanças no app
 
-Sempre que mudar `index.html`, `app.js`, `styles.css` ou `config.js`, aumente `VERSAO` em `sw.js`.
-Os celulares pegam a versão nova na segunda vez que o app é aberto com internet.
+O service worker busca os arquivos primeiro na internet (até 3 segundos) e só usa a cópia guardada sem internet.
+Por isso os celulares pegam a versão nova sozinhos, assim que o GitHub Pages a entregar (o CDN pode levar até
+~10 minutos depois do push). Mesmo assim, aumente `VERSAO` em `sw.js` a cada publicação: isso renova a cópia
+guardada para uso sem internet.
 
 ## Testar no computador
 
