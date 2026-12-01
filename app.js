@@ -61,7 +61,11 @@ const estado = {
   ultimaVenda: null,
   sessao: lerSessao(),     // { sessao, usuario }
   aposLogin: 'admin',      // 'admin' | 'configurar'
-  pontoEscolhido: null,
+  ponto: null,             // escolhido a cada início de turno (P1 ou P2)
+  cliente: '',             // médium da ficha "a pagar"
+  fichaPaga: null,         // ficha "a pagar" quitada no resgate (id ou 'nenhuma')
+  fichasServidor: null,    // fichas "a pagar" de hoje vindas do servidor
+  qtdPendentes: 0,
   sincronizando: false,
   erroSync: '',
   semConexao: false,
@@ -260,10 +264,39 @@ function salvarHistorico(h) {
   try { LS.set('historico', h); } catch (e) { /* o histórico é só para consulta */ }
 }
 
+// Número do pedido: ponto + letra do aparelho + contador do dia deste aparelho (ex.: P1-A007).
+// A letra garante que dois aparelhos no mesmo ponto nunca gerem o mesmo número.
 function proximoNumero(ponto) {
   const c = LS.get('contador', null);
   const n = (c && c.data === hoje()) ? c.n + 1 : 1;
-  return { numero: ponto + '-' + String(n).padStart(3, '0'), contador: { data: hoje(), n } };
+  const ap = LS.get('aparelho', {});
+  return { numero: ponto + '-' + (ap.letra || '') + String(n).padStart(3, '0'), contador: { data: hoje(), n } };
+}
+
+// Fichas "a pagar" de hoje deste ponto: vêm do servidor (todos os aparelhos) quando há internet,
+// somadas às deste aparelho (que funcionam sem internet). Pagas na retirada saem da lista.
+function fichasPendentes() {
+  const h = historico();
+  const pagasAqui = new Set(h.vendas.filter((v) => v.tipo === 'ficha_resgate' && v.status !== 'cancelada' && v.ficha_paga_id)
+    .map((v) => v.ficha_paga_id));
+  const lista = new Map();
+  (estado.fichasServidor || []).forEach((f) => {
+    if (!f.paga) lista.set(f.id, { id: f.id, numero_pedido: f.numero_pedido, cliente: f.cliente, criado_em: f.criado_em, total_centavos: f.total_centavos, itens: f.itens });
+  });
+  h.vendas.forEach((v) => {
+    if (v.tipo === 'ficha_venda' && v.forma_pagamento === 'a_pagar' && v.status !== 'cancelada' && v.ponto === estado.ponto) {
+      lista.set(v.id, { id: v.id, numero_pedido: v.numero_pedido, cliente: v.cliente, criado_em: v.criado_em, total_centavos: v.total_centavos,
+        itens: v.itens.map((i) => ({ produto_nome: i.produto_nome, quantidade: i.quantidade })) });
+    }
+  });
+  pagasAqui.forEach((id) => lista.delete(id));
+  return [...lista.values()].sort((a, b) => (a.criado_em < b.criado_em ? -1 : 1));
+}
+
+async function atualizarFichasServidor() {
+  try {
+    estado.fichasServidor = (await apiAparelho('fichas_a_pagar', {})).fichas;
+  } catch (e) { /* sem internet: usa só as deste aparelho */ }
 }
 
 /* =========================================================================
@@ -309,8 +342,14 @@ async function sincronizar(forcarStatus) {
 
     // 3) Status (informa as pendentes) e catálogo
     if (enviouAlgo || forcarStatus || Date.now() - estado.ultimoStatus > INTERVALO_STATUS) {
-      await apiAparelho('status', { pendentes: LS.get('fila_vendas', []).length });
+      const st = await apiAparelho('status', { pendentes: LS.get('fila_vendas', []).length, ponto: estado.ponto || undefined });
       estado.ultimoStatus = Date.now();
+      // Guarda a letra do aparelho (aparelhos autorizados antes dela existir a recebem aqui).
+      const apLocal = LS.get('aparelho', null);
+      if (apLocal && st.aparelho && st.aparelho.letra && apLocal.letra !== st.aparelho.letra) {
+        try { LS.set('aparelho', Object.assign(apLocal, { letra: st.aparelho.letra })); } catch (e) { /* ignora */ }
+        if (estado.tela === 'venda' || estado.tela === 'turno') RENDER[estado.tela]();
+      }
     }
     if (Date.now() - estado.ultimoCatalogo > INTERVALO_CATALOGO) await atualizarCatalogo();
 
@@ -427,18 +466,22 @@ function logo(tam) {
   return `<img class="logo" src="icones/logo.png" width="${tam}" height="${tam}" alt="">`;
 }
 
-const NOME_PONTO = { P1: 'Membros', P2: 'Público' };
+const NOME_PONTO = { P1: 'Médiuns', P2: 'Público' };
+
+function rotuloAparelho() {
+  const ap = LS.get('aparelho', {});
+  return ap.letra ? 'Aparelho ' + ap.letra : (ap.nome || '');
+}
 
 function faixaSync(solto) {
   return `<div class="aviso-sync" role="status" ${solto ? 'data-solto="1"' : ''}></div>`;
 }
 
 function topoAtendente() {
-  const ap = LS.get('aparelho', {});
   return `
     <header class="cab">
       ${logo(40)}
-      <div class="quem"><b>${esc(ap.ponto)} · ${NOME_PONTO[ap.ponto] || ''}</b><span>Atendente: ${esc(estado.operador)}</span></div>
+      <div class="quem"><b>${esc(estado.ponto)} · ${NOME_PONTO[estado.ponto] || ''}</b><span>${esc(estado.operador)} · ${esc(rotuloAparelho())}</span></div>
       <button class="btn" data-acao="historico">Histórico</button>
       <button class="btn" data-acao="menu">Menu</button>
     </header>`;
@@ -544,25 +587,36 @@ async function enviarLogin(form) {
 function renderAutorizar() {
   const ap = LS.get('aparelho', null);
   const fila = LS.get('fila_vendas', []);
-  const p = estado.pontoEscolhido;
   $('#tela-autorizar').innerHTML = `
     <header class="topo">
       <button class="btn" data-acao="${estado.sessao && estado.aposLogin === 'admin' ? 'ir-admin' : (ap ? 'ir-admin' : 'ir-config')}">← Voltar</button>
       <h1>Autorizar aparelho</h1>
     </header>
     <form class="corpo" data-form="autorizar" id="form-autorizar" novalidate>
-      ${ap ? `<p class="alerta av">Este aparelho já está autorizado como <b>${esc(ap.nome)} (${esc(ap.ponto)})</b>. Autorizar de novo substitui essa configuração.</p>` : ''}
+      ${ap ? `<p class="alerta av">Este aparelho já está autorizado como <b>${esc(rotuloAparelho())} · ${esc(ap.nome)}</b>. Autorizar de novo substitui essa configuração e dá uma letra nova a ele.</p>` : ''}
       ${fila.length ? `<p class="alerta erro">Há ${fila.length} venda(s) não enviadas neste aparelho. Conecte à internet e envie antes de autorizar de novo.</p>` : ''}
-      <fieldset class="opcoes">
-        <legend class="campo">Em qual ponto este aparelho vai ficar?</legend>
-        <label class="ponto-op"><input type="radio" name="ponto" value="P1" ${p === 'P1' ? 'checked' : ''}><span><b>P1</b><br><span class="sutil">Membros da comunidade</span></span></label>
-        <label class="ponto-op"><input type="radio" name="ponto" value="P2" ${p === 'P2' ? 'checked' : ''}><span><b>P2</b><br><span class="sutil">Público de fora</span></span></label>
-      </fieldset>
-      <label class="campo">Nome do aparelho <input name="nome" autocomplete="off" placeholder="Ex.: Celular P1…" value="${p ? 'Celular ' + p : ''}"></label>
-      <p class="sutil" style="margin:0">O ponto fica fixo neste aparelho. Para mudar depois, autorize de novo.</p>
+      <label class="campo">Nome do aparelho <input name="nome" autocomplete="off" placeholder="Ex.: Celular da cantina 1…" value=""></label>
+      <div class="cartao" style="text-align:center"><div class="rotulo">Este aparelho será o</div>
+        <div class="destaque" id="proxima-letra">Aparelho …</div>
+        <p class="sutil" style="margin:6px 0 0">A letra aparece no número dos pedidos (ex.: P1-A007) e nunca muda.</p></div>
+      <p class="sutil" style="margin:0">O ponto (P1 ou P2) não fica preso ao aparelho: é escolhido em cada início de turno.</p>
       <p class="erro-form" id="erro-autorizar" role="alert" hidden></p>
     </form>
-    <div class="rodape"><button class="btn prim grande w100" type="submit" form="form-autorizar" ${p && !fila.length ? '' : 'disabled'}>Autorizar este aparelho</button></div>`;
+    <div class="rodape"><button class="btn prim grande w100" type="submit" form="form-autorizar" ${fila.length ? 'disabled' : ''}>Autorizar este aparelho</button></div>`;
+  // Mostra a próxima letra (o servidor dá a letra seguinte à quantidade de aparelhos já autorizados).
+  apiAdmin('aparelhos_listar').then((r) => {
+    const el = $('#proxima-letra');
+    if (el) el.textContent = 'Aparelho ' + letraDoIndice(r.aparelhos.length);
+  }).catch(() => {
+    const el = $('#proxima-letra');
+    if (el) el.textContent = 'Aparelho (letra definida ao autorizar)';
+  });
+}
+
+function letraDoIndice(i) {
+  let n = i + 1, s = '';
+  while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }
+  return s;
 }
 
 async function enviarAutorizar(form) {
@@ -570,7 +624,7 @@ async function enviarAutorizar(form) {
   const erro = $('#erro-autorizar');
   const nome = form.nome.value.trim();
   if (!nome) {
-    erro.textContent = 'Dê um nome ao aparelho, por exemplo “Celular P1”.';
+    erro.textContent = 'Dê um nome ao aparelho, por exemplo “Celular da cantina 1”.';
     erro.hidden = false;
     form.nome.setAttribute('aria-invalid', 'true');
     form.nome.focus();
@@ -579,11 +633,11 @@ async function enviarAutorizar(form) {
   btn.disabled = true;
   btn.textContent = 'Autorizando…';
   try {
-    const r = await apiAdmin('aparelho_autorizar', { nome, ponto: estado.pontoEscolhido });
-    LS.set('aparelho', { id: r.aparelho_id, nome: r.nome, ponto: r.ponto, token: r.token });
-    estado.pontoEscolhido = null;
+    const r = await apiAdmin('aparelho_autorizar', { nome });
+    LS.set('aparelho', { id: r.aparelho_id, nome: r.nome, letra: r.letra, token: r.token });
+    try { LS.remove('contador'); } catch (e) { /* ignora */ }
     estado.admin.aparelhos = null;
-    toast('Aparelho autorizado: ' + r.nome + ' (' + r.ponto + ')', 'ok');
+    toast('Autorizado: Aparelho ' + r.letra + ' · ' + r.nome, 'ok');
     try { await atualizarCatalogo(); } catch (e) { toast('Autorizado, mas o cardápio não carregou: ' + e.message, 'erro'); }
     mostrar('turno');
   } catch (e) {
@@ -599,49 +653,69 @@ async function enviarAutorizar(form) {
  * Tela 1: início do turno
  * ========================================================================= */
 
+// O ponto nunca vem marcado: precisa ser escolhido em cada início de turno.
 function renderTurno() {
-  const ap = LS.get('aparelho', {});
   const recentes = LS.get('operadores_recentes', []);
+  estado.pontoTurno = null;
   $('#tela-turno').innerHTML = `
     <form class="centro" data-form="turno" novalidate>
-      <div class="marca-grande">
-        ${logo(72)}
-        <span class="selo-ponto">${esc(ap.ponto)} · ${NOME_PONTO[ap.ponto] || ''}</span>
-        <h1>Quem está atendendo?</h1>
-      </div>
-      <label class="campo">Seu nome <input name="nome" autocomplete="off" autocapitalize="words" value="${esc(LS.get('operador', ''))}"></label>
+      <div class="marca-grande">${logo(64)}<span class="sutil">${esc(rotuloAparelho())}</span></div>
+      <label class="campo">Quem está atendendo? <input name="nome" autocomplete="off" autocapitalize="words" value="${esc(LS.get('operador', ''))}"></label>
       <p class="erro-campo" id="erro-turno" role="alert" hidden>Digite seu nome para começar.</p>
       ${recentes.length ? `<div class="chips"><span class="sutil" style="width:100%">Usados neste aparelho:</span>
         ${recentes.map((n) => `<button type="button" class="btn" data-acao="operador-recente" data-nome="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
-      <button class="btn prim grande w100" type="submit">Começar a vender</button>
+      <fieldset class="opcoes">
+        <legend class="campo">Em qual ponto?</legend>
+        <label class="ponto-op"><input type="radio" name="ponto" value="P1"><span><b>P1</b><br><span class="sutil">Médiuns</span></span></label>
+        <label class="ponto-op"><input type="radio" name="ponto" value="P2"><span><b>P2</b><br><span class="sutil">Público de fora</span></span></label>
+      </fieldset>
+      <button class="btn prim grande w100" type="submit" id="btn-comecar" disabled>Começar a vender</button>
+      <p class="sutil" id="dica-ponto" style="margin:-4px 0 0;text-align:center">Escolha o ponto para começar.</p>
       ${faixaSync(true)}
     </form>`;
 }
 
-function comecarTurno(nome) {
+function comecarTurno(nome, ponto) {
   estado.operador = nome;
+  estado.ponto = ponto;
+  estado.modo = 'normal';
+  estado.carrinho = [];
   try {
     LS.set('operador', nome);
     const r = [nome].concat(LS.get('operadores_recentes', []).filter((n) => n.toLowerCase() !== nome.toLowerCase())).slice(0, 4);
     LS.set('operadores_recentes', r);
   } catch (err) { /* ignora */ }
   mostrar('venda');
+  sincronizar(true); // informa ao servidor o ponto em que o aparelho está atendendo
+}
+
+function atualizarBotaoTurno(form) {
+  const ponto = form.querySelector('input[name=ponto]:checked');
+  const ok = !!ponto && !!form.nome.value.trim();
+  $('#btn-comecar').disabled = !ok;
+  $('#dica-ponto').textContent = !ponto ? 'Escolha o ponto para começar.' : (!form.nome.value.trim() ? 'Digite seu nome para começar.' : '');
 }
 
 /* =========================================================================
  * Tela 2: venda
  * ========================================================================= */
 
-const TOTAL_ROTULO = { normal: 'Total do pedido', ficha_venda: 'Total das fichas', ficha_resgate: 'Valor das fichas' };
+const TOTAL_ROTULO = { normal: 'Total do pedido', ficha_venda: 'Total das fichas', ficha_resgate: 'Itens a retirar' };
 const COBRAR = {
   normal: ['Cobrar', 'prim'],
   ficha_venda: ['Cobrar fichas', 'ficha'],
   ficha_resgate: ['Registrar resgate', 'resg']
 };
 const FAIXA_MODO = {
-  ficha_venda: 'VENDENDO FICHA · depois do pagamento, entregue as fichas impressas',
-  ficha_resgate: 'RESGATANDO FICHA · recolha as fichas e entregue os produtos'
+  ficha_venda: 'VENDENDO FICHA · depois do pagamento, entregue o vale card',
+  ficha_resgate: 'RESGATANDO FICHA · recolha o vale card e entregue os produtos'
 };
+const RESUMO_PREFIXO = { normal: '', ficha_venda: 'Reserva: ', ficha_resgate: 'Retirar: ' };
+
+function qtdItens(lista) {
+  const n = lista.reduce((s, i) => s + (i.qtd || i.quantidade || 0), 0);
+  return n + (n === 1 ? ' item' : ' itens');
+}
 
 function renderVenda() {
   const prods = catalogo().produtos || [];
@@ -707,10 +781,11 @@ function atualizarCarrinhoUI() {
   const resumo = $('#barra-resumo');
   if (!resumo) return;
   resumo.textContent = estado.carrinho.length
-    ? estado.carrinho.map((i) => i.qtd + '× ' + i.produto.nome).join(' · ')
+    ? RESUMO_PREFIXO[estado.modo] + estado.carrinho.map((i) => i.qtd + '× ' + i.produto.nome).join(' · ')
     : 'Toque nos produtos para montar o pedido';
   $('#btn-limpar').hidden = estado.carrinho.length === 0;
-  $('#barra-total').textContent = reais(totalCarrinho());
+  // No resgate a barra mostra quantos itens saem, não dinheiro (o valor só aparece se houver algo a cobrar).
+  $('#barra-total').textContent = estado.modo === 'ficha_resgate' ? qtdItens(estado.carrinho) : reais(totalCarrinho());
   $('#btn-cobrar').disabled = estado.carrinho.length === 0;
 }
 
@@ -757,14 +832,30 @@ const CONFIRMAR = {
 };
 
 function renderPagamento() {
-  const ap = LS.get('aparelho', {});
-  const formas = formasPermitidas(estado.modo, ap.ponto)
+  const ponto = estado.ponto;
+  const formas = formasPermitidas(estado.modo, ponto)
     .sort((a, b) => ORDEM_FORMAS.indexOf(a) - ORDEM_FORMAS.indexOf(b));
   if (formas.indexOf(estado.forma) < 0) estado.forma = formas.length === 1 ? formas[0] : null;
   const total = totalCarrinho();
   const notas = [1000, 2000, 5000, 10000].filter((v) => v > total).slice(0, 3);
   const [rotulo, classe] = CONFIRMAR[estado.modo];
   const cartao = ['debito', 'credito', 'pix'].indexOf(estado.forma) >= 0;
+  const resgate = estado.modo === 'ficha_resgate';
+  const cobrarAgora = !!estado.forma && FORMAS_PAGAS.indexOf(estado.forma) >= 0;
+  // Médium pagando na retirada: escolher de quem é a ficha, para ela sair da lista de pendentes.
+  const pendentes = resgate && ponto === 'P1' && cobrarAgora ? fichasPendentes() : [];
+  if (estado.fichaPaga && estado.fichaPaga !== 'nenhuma' && !pendentes.some((f) => f.id === estado.fichaPaga)) estado.fichaPaga = null;
+  estado.qtdPendentes = pendentes.length;
+  const nomesHoje = [...new Set(fichasPendentes().map((f) => f.cliente).filter(Boolean))];
+  const rodape = resgate && estado.forma === 'ja_pago' ? rotulo + ' · nada a cobrar' : rotulo + ' · ' + reais(total);
+
+  let valor;
+  if (!resgate) valor = `<div class="total-g">${reais(total)}</div>`;
+  else if (estado.forma === 'ja_pago') {
+    valor = `<div class="troco" style="background:var(--sf2);color:var(--tx)">Nada a cobrar<b>R$ 0,00</b></div>
+      <p class="sutil" style="margin:0;text-align:center">A ficha foi paga quando foi vendida.</p>`;
+  } else if (cobrarAgora) valor = `<div class="total-g" style="font-size:36px">Cobrar ${reais(total)}</div>`;
+  else valor = '';
 
   $('#tela-pagamento').className = 'tela modo-' + estado.modo;
   $('#tela-pagamento').innerHTML = `
@@ -772,16 +863,29 @@ function renderPagamento() {
     ${FAIXA_MODO[estado.modo] ? `<div class="faixa-modo ${estado.modo}">${FAIXA_MODO[estado.modo]}</div>` : ''}
     <div class="corpo">
       <div class="cartao" style="padding:6px 14px">
-        ${estado.carrinho.map((i) => `<div class="linha"><span>${i.qtd}× ${esc(i.produto.nome)}</span><span class="n">${reais(i.qtd * i.produto.preco_centavos)}</span></div>`).join('')}
+        ${estado.carrinho.map((i) => `<div class="linha"><span>${i.qtd}× ${esc(i.produto.nome)}</span>${resgate && !cobrarAgora
+          ? `<span class="sutil">ficha de ${reais(i.qtd * i.produto.preco_centavos)}</span>`
+          : `<span class="n">${reais(i.qtd * i.produto.preco_centavos)}</span>`}</div>`).join('')}
       </div>
-      <div class="total-g">${reais(total)}</div>
-      <h2 class="pergunta" id="pergunta-forma">${estado.modo === 'ficha_resgate' ? 'A ficha já foi paga?' : 'Como o cliente vai pagar?'}</h2>
+      ${resgate ? '' : valor}
+      <h2 class="pergunta" id="pergunta-forma">${resgate ? 'A ficha já foi paga?' : 'Como o cliente vai pagar?'}</h2>
       <div class="formas" role="radiogroup" aria-labelledby="pergunta-forma">
         ${formas.map((f) => `<button class="forma forma-${f} ${estado.forma === f ? 'sel' : ''}" role="radio" aria-checked="${estado.forma === f}" data-acao="forma" data-forma="${f}">${FORMAS[f]}</button>`).join('')}
       </div>
-      ${estado.forma === 'a_pagar' ? '<p class="alerta av">Entregue as fichas sem cobrar agora. O membro paga depois.</p>' : ''}
-      ${estado.forma === 'ja_pago' ? '<p class="alerta av">O cliente já pagou a ficha. Nada a cobrar.</p>' : ''}
-      ${cartao ? `<p class="alerta info">Cobre <b>${reais(total)}</b> na maquininha do ${esc(ap.ponto)}.</p>` : ''}
+      ${resgate ? valor : ''}
+      ${estado.forma === 'a_pagar' ? `
+        <label class="campo">Nome do médium que vai pagar depois (obrigatório)
+          <input id="campo-cliente" autocomplete="off" autocapitalize="words" list="nomes-hoje" maxlength="60" value="${esc(estado.cliente)}"></label>
+        <datalist id="nomes-hoje">${nomesHoje.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+        <p class="alerta av">O pagamento precisa ser feito <b>hoje</b>, na retirada.</p>` : ''}
+      ${pendentes.length ? `
+        <fieldset class="opcoes">
+          <legend class="rotulo">De quem é esta ficha?</legend>
+          ${pendentes.map((f) => `<label class="opcao"><input type="radio" name="ficha-paga" value="${esc(f.id)}" ${estado.fichaPaga === f.id ? 'checked' : ''}>
+            <span>${esc(f.cliente)}<br><span class="sutil">${f.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')} · ${hora(f.criado_em)} · ${esc(f.numero_pedido)}</span></span></label>`).join('')}
+          <label class="opcao"><input type="radio" name="ficha-paga" value="nenhuma" ${estado.fichaPaga === 'nenhuma' ? 'checked' : ''}>Não está na lista</label>
+        </fieldset>` : ''}
+      ${cartao ? `<p class="alerta info">Cobre <b>${reais(total)}</b> na maquininha do ${esc(ponto)}.</p>` : ''}
       ${estado.forma === 'dinheiro' ? `
         <div class="dinheiro">
           <label class="campo">Quanto o cliente entregou?
@@ -794,13 +898,15 @@ function renderPagamento() {
         </div>
         <div class="troco" id="troco" aria-live="polite" hidden></div>` : ''}
     </div>
-    <div class="rodape"><button id="btn-confirmar" class="btn ${classe} grande w100" data-acao="confirmar" disabled>${rotulo} · ${reais(total)}</button></div>`;
+    <div class="rodape"><button id="btn-confirmar" class="btn ${classe} grande w100" data-acao="confirmar" disabled>${rodape}</button></div>`;
   atualizarPagamentoUI();
 }
 
 function atualizarPagamentoUI() {
   const total = totalCarrinho();
   let ok = !!estado.forma && estado.carrinho.length > 0;
+  if (estado.forma === 'a_pagar' && !String(estado.cliente || '').trim()) ok = false;
+  if (estado.qtdPendentes && !estado.fichaPaga) ok = false;
   if (estado.forma === 'dinheiro') {
     const entregue = lerReais(estado.entregue);
     const troco = $('#troco');
@@ -829,17 +935,25 @@ function atualizarPagamentoUI() {
 function confirmarVenda() {
   const ap = LS.get('aparelho', null);
   if (!ap || !estado.forma || !estado.carrinho.length) return;
+  if (!estado.ponto) { mostrar('turno'); return; }
   const total = totalCarrinho();
   const dinheiro = estado.forma === 'dinheiro';
   const entregue = dinheiro ? lerReais(estado.entregue) : null;
   if (dinheiro && (isNaN(entregue) || entregue < total)) return;
   const semReceber = estado.forma === 'a_pagar' || estado.forma === 'ja_pago';
-  const num = proximoNumero(ap.ponto);
+  const cliente = String(estado.cliente || '').trim().replace(/\s+/g, ' ');
+  if (estado.forma === 'a_pagar' && !cliente) return;
+  const fichaPaga = estado.modo === 'ficha_resgate' && estado.fichaPaga && estado.fichaPaga !== 'nenhuma'
+    ? fichasPendentes().find((f) => f.id === estado.fichaPaga) : null;
+  const num = proximoNumero(estado.ponto);
   const venda = {
     id: uuid(),
     numero_pedido: num.numero,
     criado_em: agoraISO(),
+    ponto: estado.ponto,
     operador: estado.operador,
+    cliente: estado.forma === 'a_pagar' ? cliente : (fichaPaga ? fichaPaga.cliente : ''),
+    ficha_paga_id: fichaPaga ? fichaPaga.id : '',
     tipo: estado.modo,
     forma_pagamento: estado.forma,
     total_centavos: total,
@@ -872,6 +986,8 @@ function confirmarVenda() {
   estado.carrinho = [];
   estado.forma = null;
   estado.entregue = '';
+  estado.cliente = '';
+  estado.fichaPaga = null;
   estado.modo = 'normal';  // R13: volta para o modo Venda
   mostrar('confirmado');
   sincronizar();
@@ -888,10 +1004,15 @@ function renderConfirmado() {
   if (!v) { mostrar('venda'); return; }
   let faixa = '';
   if (v.tipo === 'ficha_venda') {
-    faixa = `<div class="faixa-modo ficha_venda grande">Entregar fichas: ${v.itens.map((i) => i.quantidade + ' ' + esc(i.produto_nome.toLowerCase())).join(', ')}</div>`;
+    const n = v.itens.reduce((s, i) => s + i.quantidade, 0);
+    faixa = `<div class="faixa-modo ficha_venda grande">Entregar ${n} vale card${n === 1 ? '' : 's'} e separar no expositor: ${v.itens.map((i) => i.quantidade + ' ' + esc(i.produto_nome.toLowerCase())).join(', ')}</div>`;
   } else if (v.tipo === 'ficha_resgate') {
-    faixa = '<div class="faixa-modo ficha_resgate grande">Recolha as fichas e entregue os produtos</div>';
+    faixa = '<div class="faixa-modo ficha_resgate grande">Recolha o vale card e entregue os produtos</div>';
   }
+  let pagto = reais(v.total_centavos) + ' · ' + FORMAS[v.forma_pagamento];
+  if (v.forma_pagamento === 'a_pagar') pagto = reais(v.total_centavos) + ' · <b>A pagar · ' + esc(v.cliente) + '</b>';
+  else if (v.forma_pagamento === 'ja_pago') pagto = 'Ficha já paga · nada a cobrar';
+  else if (v.tipo === 'ficha_resgate' && v.cliente) pagto += ' · pago por <b>' + esc(v.cliente) + '</b>';
   $('#tela-confirmado').className = 'tela';
   $('#tela-confirmado').innerHTML = `
     <div class="corpo confirmado">
@@ -900,7 +1021,7 @@ function renderConfirmado() {
       <div><div class="rotulo">Pedido</div><div class="num-pedido">${esc(v.numero_pedido)}</div></div>
       ${faixa}
       <ul class="itens-g">${v.itens.map((i) => `<li>${i.quantidade}× ${esc(i.produto_nome)}</li>`).join('')}</ul>
-      <p class="sutil" style="font-size:17px;margin:0">${reais(v.total_centavos)} · ${FORMAS[v.forma_pagamento]}</p>
+      <p class="sutil" style="font-size:17px;margin:0">${pagto}</p>
       ${v.forma_pagamento === 'dinheiro' ? `<div class="troco">Devolver de troco<b>${reais(v.troco_centavos)}</b></div>` : ''}
       <p class="sutil" id="sync-confirmado" style="margin:0"></p>
     </div>
@@ -918,6 +1039,9 @@ function renderHistorico() {
   const vendas = h.vendas.slice().reverse();
   const conf = h.vendas.filter((v) => v.status !== 'cancelada');
   const totalDia = conf.reduce((s, v) => s + v.valor_recebido_centavos, 0);
+  // Fichas "a pagar" já pagas na retirada (neste aparelho ou, com internet, em outro).
+  const pagas = new Set(conf.filter((v) => v.ficha_paga_id).map((v) => v.ficha_paga_id));
+  (estado.fichasServidor || []).forEach((f) => { if (f.paga) pagas.add(f.id); });
 
   $('#tela-historico').className = 'tela';
   $('#tela-historico').innerHTML = `
@@ -938,13 +1062,19 @@ function renderHistorico() {
           else if (fila && fila.erro) situacao = '<span class="tag erro">Recusada: ' + esc(fila.erro) + '</span>';
           else if (fila) situacao = '<span class="tag pendente">Aguardando internet</span>';
           else situacao = '<span class="tag ok">Enviada</span>';
+          let forma = FORMAS[v.forma_pagamento];
+          if (v.forma_pagamento === 'a_pagar') {
+            forma = 'A pagar · <b>' + esc(v.cliente) + '</b>' + (cancelada ? '' : (pagas.has(v.id)
+              ? ' <span class="tag ok">Paga na retirada</span>' : ' <span class="tag pendente">Pendente</span>'));
+          } else if (v.tipo === 'ficha_resgate' && v.cliente) forma += ' · pago por <b>' + esc(v.cliente) + '</b>';
+          const valor = v.forma_pagamento === 'ja_pago' ? 'Ficha já paga' : reais(v.total_centavos);
           return `
           <li class="venda ${cancelada ? 'cancelada' : ''}">
             <div class="l1"><b>${esc(v.numero_pedido)}</b><span class="sutil">${hora(v.criado_em)}</span>
               ${cancelada ? '<span class="tag cancelada">Cancelada</span>' : (v.tipo !== 'normal' ? `<span class="tag ${v.tipo}">${v.tipo === 'ficha_venda' ? 'Venda de ficha' : 'Resgate de ficha'}</span>` : '')}
-              <span class="total-venda n">${reais(v.total_centavos)}</span></div>
+              <span class="total-venda n">${valor}</span></div>
             <div class="itens">${v.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')}</div>
-            <div class="sutil">${FORMAS[v.forma_pagamento]} · ${esc(v.operador)} ${situacao ? '· ' + situacao : ''}</div>
+            <div class="sutil">${forma} · ${esc(v.operador)} ${situacao ? '· ' + situacao : ''}</div>
             ${v.motivo_cancelamento ? `<div class="sutil">Motivo: ${esc(v.motivo_cancelamento)}</div>` : ''}
             ${v.erro_cancelamento ? `<p class="alerta erro">Cancelamento recusado: ${esc(v.erro_cancelamento)}</p>` : ''}
             ${!cancelada ? `<button class="btn contorno-perigo" data-acao="cancelar" data-id="${esc(v.id)}" aria-label="Cancelar a venda ${esc(v.numero_pedido)}">Cancelar esta venda…</button>` : ''}
@@ -961,13 +1091,14 @@ function pedirCancelamento(id) {
   const v = historico().vendas.find((x) => x.id === id);
   if (!v) return;
   const tipo = v.tipo === 'ficha_venda' ? ' · Venda de ficha' : v.tipo === 'ficha_resgate' ? ' · Resgate de ficha' : '';
+  const quem = v.cliente ? ' · ' + esc(v.cliente) : '';
   const naMaquininha = ['debito', 'credito', 'pix'].indexOf(v.forma_pagamento) >= 0;
   estado.folhaOk = null;
   abrirFolha(`
     <form data-form="cancelar" data-id="${esc(id)}" style="display:flex;flex-direction:column;gap:12px" novalidate>
       <h2 id="folha-titulo">Cancelar a venda ${esc(v.numero_pedido)}?</h2>
       <div class="cartao" style="padding:10px 12px">${v.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')}<br>
-        <b>${reais(v.total_centavos)}</b>${tipo} · ${FORMAS[v.forma_pagamento]}</div>
+        <b>${reais(v.total_centavos)}</b>${tipo} · ${FORMAS[v.forma_pagamento]}${quem}</div>
       <fieldset class="opcoes">
         <legend class="rotulo">Qual o motivo?</legend>
         ${MOTIVOS.map((m) => `<label class="opcao"><input type="radio" name="motivo" value="${esc(m)}">${esc(m)}</label>`).join('')}
@@ -1139,7 +1270,7 @@ function blocoAparelhos(r, comPasso) {
     <h3 class="${comPasso ? 'passo' : ''}">${comPasso ? '<i>1</i>' : ''}${comPasso ? 'Aparelhos sincronizados?' : 'Aparelhos'}</h3>
     ${r.aparelhos.map((a) => {
       const alerta = alertaAparelho(a, r);
-      return `<div class="linha"><span><b>${esc(a.nome)}</b> <span class="sutil">(${esc(a.ponto)})</span><br>
+      return `<div class="linha"><span><b>${a.letra ? 'Aparelho ' + esc(a.letra) : ''}</b> · ${esc(a.nome)}<br>
         <span class="sutil">Último envio: ${dataHora(a.ultima_sincronizacao)} · ${a.pendentes} pendente(s)</span></span>
         ${alerta ? '<span class="tag pendente">Verificar</span>' : '<span class="tag ok">Pronto</span>'}</div>
         ${alerta ? `<p class="alerta av">${esc(alerta)}</p>` : ''}`;
@@ -1149,7 +1280,7 @@ function blocoAparelhos(r, comPasso) {
 
 // R12: avisa se o aparelho informou vendas pendentes ou está sem contato há muito tempo no dia do fechamento.
 function alertaAparelho(a, r) {
-  if (a.pendentes > 0) return a.pendentes + ' venda(s) pendente(s) no ' + a.nome + '. Conecte-o à internet antes de fechar.';
+  if (a.pendentes > 0) return a.pendentes + ' venda(s) pendente(s) no ' + (a.letra ? 'Aparelho ' + a.letra : a.nome) + '. Conecte-o à internet antes de fechar.';
   if (r.data === hoje()) {
     const min = minutosDesde(a.ultima_sincronizacao);
     if (min > 15) {
@@ -1175,25 +1306,46 @@ function renderResumo() {
       <p class="sutil" style="margin:6px 0 0">Fichas vendidas: ${d.por_tipo.ficha_venda} · resgatadas: ${d.por_tipo.ficha_resgate}</p>
     </div>`;
   };
-  const diaP1 = r.pontos.P1.fichas_a_pagar_dia_centavos - r.pontos.P1.resgates_pagos_na_hora_dia_centavos;
   $('#admin-conteudo').innerHTML = `
     ${seletorData(estado.admin.dataResumo, 'resumo')}
     <div class="cartao"><div class="rotulo">Recebido no dia (P1 + P2)</div>
       <div class="destaque">${reais(recebido('P1') + recebido('P2'))}</div>
       <div class="sutil">${qtd} venda(s) · ${cancs.length} cancelamento(s)</div></div>
     <div class="dupla">${cartaoPonto('P1')}${cartaoPonto('P2')}</div>
-    <div class="cartao"><h3>Fichas a pagar (P1)</h3>
-      <div class="destaque" style="${r.fichas_a_pagar_acumulado_centavos > 0 ? 'color:var(--aviso)' : ''}">${reais(r.fichas_a_pagar_acumulado_centavos)}</div>
-      <p class="sutil" style="margin:6px 0 0">No dia: ${reais(diaP1)}. Fichas entregues “a pagar” menos resgates pagos na hora. Só informativo.</p></div>
+    ${cartaoFichasAPagar(r, false)}
     <div class="cartao"><h3>Mais vendidos</h3>
       ${r.por_produto.length ? `<table class="tabela">
         <thead><tr><th>Produto</th><th class="n">Qtd</th><th class="n">Total</th></tr></thead>
         <tbody>${r.por_produto.map((p) => `<tr><td>${esc(p.produto_nome)}</td><td class="n">${p.quantidade}</td><td class="n">${reais(p.total_centavos)}</td></tr>`).join('')}</tbody>
       </table>
-      <p class="sutil" style="margin:6px 0 0">Inclui vendas comuns, fichas vendidas e fichas resgatadas.</p>` : '<p class="vazio">Sem vendas neste dia.</p>'}
+      <p class="sutil" style="margin:6px 0 0">Cada venda e cada ficha contam uma vez (a ficha conta quando é vendida). Itens de fichas resgatadas no dia: ${r.itens_resgatados || 0}.</p>` : '<p class="vazio">Sem vendas neste dia.</p>'}
     </div>
+    <div class="cartao"><h3>Por atendente</h3>
+      ${(r.por_operador || []).length ? r.por_operador.map((o) => `<div class="linha"><span>${esc(o.operador)} <span class="sutil">(${esc(o.ponto)})</span></span><span class="n">${o.qtd_vendas} venda(s)</span></div>`).join('')
+        : '<p class="sutil" style="margin:0">Sem vendas neste dia.</p>'}</div>
     <div class="cartao"><h3>Cancelamentos (${cancs.length})</h3>${listaCancelamentos(cancs)}</div>
     ${blocoAparelhos(r, false)}`;
+}
+
+// Fichas "a pagar" do dia, com o nome do médium e a situação (pendente ou paga na retirada).
+function cartaoFichasAPagar(r, compacto) {
+  const lista = r.fichas_a_pagar || [];
+  const pendente = lista.filter((f) => !f.paga).reduce((s, f) => s + f.total_centavos, 0);
+  if (compacto) {
+    const pend = lista.filter((f) => !f.paga);
+    return pend.length
+      ? `<div class="linha"><span>Fichas a pagar pendentes</span><b class="n">${pend.length} · ${reais(pendente)}</b></div>
+         <ul class="lista-simples">${pend.map((f) => `<li>${esc(f.cliente)} · ${reais(f.total_centavos)} · ${esc(f.numero_pedido)}</li>`).join('')}</ul>`
+      : '<div class="linha"><span>Fichas a pagar pendentes</span><b>nenhuma</b></div>';
+  }
+  return `<div class="cartao"><h3>Fichas a pagar (P1)</h3>
+    ${lista.length ? `<div class="destaque" style="font-size:26px;${pendente ? 'color:var(--aviso)' : ''}">${pendente ? reais(pendente) + ' pendente' : 'Tudo pago'}</div>
+      ${lista.map((f) => `<div class="linha"><span><b>${esc(f.cliente)}</b><br>
+        <span class="sutil">${f.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')} · ${hora(f.criado_em)} · ${esc(f.numero_pedido)}</span></span>
+        ${f.paga ? `<span class="tag ok">Paga · ${FORMAS[f.paga_forma] || ''}</span>` : `<span class="tag pendente">Pendente · ${reais(f.total_centavos)}</span>`}</div>`).join('')}
+      ${pendente ? '<p class="sutil" style="margin:6px 0 0">Ficou pendente no fim do dia? Cobre a pessoa e anote na observação do fechamento.</p>' : ''}`
+      : '<p class="sutil" style="margin:0">Nenhuma ficha “a pagar” neste dia.</p>'}
+  </div>`;
 }
 
 function listaCancelamentos(lista) {
@@ -1272,7 +1424,7 @@ function renderFechamento() {
     </section>
     <section class="cartao">
       <h3 class="passo"><i>5</i>Conferir e salvar</h3>
-      <div class="linha"><span>Fichas a pagar (P1, acumulado)</span><b class="n">${reais(r.fichas_a_pagar_acumulado_centavos)}</b></div>
+      ${cartaoFichasAPagar(r, true)}
       <div class="linha"><span>Cancelamentos</span><b>${r.pontos.P1.cancelamentos.length + r.pontos.P2.cancelamentos.length}</b></div>
       ${listaCancelamentos(r.pontos.P1.cancelamentos.concat(r.pontos.P2.cancelamentos))}
       <label class="campo" style="margin-top:10px">Observação
@@ -1663,11 +1815,14 @@ function renderAparelhos() {
     ${lista.length ? '' : '<p class="vazio">Nenhum aparelho autorizado ainda.</p>'}
     ${lista.map((a) => `
       <div class="cartao" style="${a.ativo ? '' : 'opacity:.7'}">
-        <div class="linha" style="padding-top:0"><span><b style="font-size:18px">${esc(a.nome)}</b>
+        <div class="linha" style="padding-top:0"><span><b style="font-size:18px">${a.letra ? 'Aparelho ' + esc(a.letra) : esc(a.nome)}</b>
+          <span class="sutil">${a.letra ? esc(a.nome) : ''}</span>
           ${meu && meu.id === a.id ? ' <span class="tag ok">Este aparelho</span>' : ''}</span>
-          ${a.ativo ? `<span class="tag neutra">${esc(a.ponto)}</span>` : '<span class="tag cancelada">Revogado</span>'}</div>
-        <div class="sutil">${a.ativo ? `Último envio: ${dataHora(a.ultima_sincronizacao)} · ${a.pendentes} venda(s) pendente(s)` : 'Não consegue mais enviar vendas.'}</div>
-        ${a.ativo ? `<button class="btn contorno-perigo" style="margin-top:10px" data-acao="revogar" data-id="${esc(a.id)}" data-nome="${esc(a.nome)}">Revogar acesso…</button>` : ''}
+          ${a.ativo ? '' : '<span class="tag cancelada">Revogado</span>'}</div>
+        <div class="sutil">${a.ativo
+          ? `Último envio: ${dataHora(a.ultima_sincronizacao)} · ${a.pendentes} pendente(s)${a.ponto ? ' · último ponto: ' + esc(a.ponto) : ''}`
+          : 'Não consegue mais enviar vendas.' + (a.letra ? ' A letra ' + esc(a.letra) + ' não será usada de novo.' : '')}</div>
+        ${a.ativo ? `<button class="btn contorno-perigo" style="margin-top:10px" data-acao="revogar" data-id="${esc(a.id)}" data-nome="${esc(a.letra ? 'Aparelho ' + a.letra : a.nome)}">Revogar acesso…</button>` : ''}
       </div>`).join('')}
     <button class="btn w100" data-acao="autorizar-este">${meu ? 'Autorizar este aparelho de novo' : 'Autorizar este aparelho'}</button>`;
 }
@@ -1820,7 +1975,7 @@ const ACOES = {
   'ir-admin': () => mostrar('admin'),
   'ir-venda': () => sairComCuidado(() => {
     if (!LS.get('aparelho', null)) mostrar('config');
-    else if (!estado.operador) mostrar('turno');
+    else if (!estado.operador || !estado.ponto) mostrar('turno');
     else mostrar('venda');
   }),
   menu: () => {
@@ -1828,7 +1983,7 @@ const ACOES = {
     abrirFolha(`
       <h2 id="folha-titulo">Menu</h2>
       <div class="menu-lista">
-        <button class="btn grande w100" data-acao="menu-turno">Trocar atendente</button>
+        <button class="btn grande w100" data-acao="menu-turno">Trocar atendente ou ponto</button>
         <button class="btn grande w100" data-acao="menu-admin">Administração</button>
         <button class="btn w100" data-acao="fechar-folha">Fechar</button>
       </div>`);
@@ -1843,13 +1998,32 @@ const ACOES = {
     $('#toast').hidden = true;
     if (f) f();
   },
-  'operador-recente': (el) => comecarTurno(el.dataset.nome),
+  'operador-recente': (el) => {
+    const form = el.closest('form');
+    form.nome.value = el.dataset.nome;
+    form.nome.removeAttribute('aria-invalid');
+    $('#erro-turno').hidden = true;
+    atualizarBotaoTurno(form);
+  },
   sincronizar: () => { estado.ultimoCatalogo = 0; sincronizar(true); },
   modo: (el) => { estado.modo = el.dataset.modo; renderVenda(); },
   adicionar: (el) => adicionar(el.dataset.id),
   remover: (el) => remover(el.dataset.id),
   limpar: () => limparPedido(),
-  pagamento: () => { if (estado.carrinho.length) { estado.forma = null; estado.entregue = ''; mostrar('pagamento'); } },
+  pagamento: () => {
+    if (!estado.carrinho.length) return;
+    estado.forma = null;
+    estado.entregue = '';
+    estado.cliente = '';
+    estado.fichaPaga = null;
+    mostrar('pagamento');
+    // No P1, busca as fichas "a pagar" de hoje de todos os aparelhos (para o nome na venda e no resgate).
+    if (estado.ponto === 'P1' && estado.modo !== 'normal') {
+      atualizarFichasServidor().then(() => {
+        if (estado.tela === 'pagamento' && FORMAS_PAGAS.indexOf(estado.forma) >= 0) renderPagamento();
+      });
+    }
+  },
   forma: (el) => {
     estado.forma = el.dataset.forma;
     renderPagamento();
@@ -1863,7 +2037,10 @@ const ACOES = {
   },
   confirmar: () => confirmarVenda(),
   'nova-venda': () => { estado.modo = 'normal'; mostrar('venda'); },
-  historico: () => mostrar('historico'),
+  historico: () => {
+    mostrar('historico');
+    atualizarFichasServidor().then(() => { if (estado.tela === 'historico') renderHistorico(); });
+  },
   cancelar: (el) => pedirCancelamento(el.dataset.id),
   logout: () => sairComCuidado(async () => {
     try { await api('logout', {}, { sessao: estado.sessao && estado.sessao.sessao }); } catch (e) { /* ignora */ }
@@ -1871,7 +2048,7 @@ const ACOES = {
     gravarSessao(null);
     estado.admin = { produtos: null, categorias: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null, sujos: {} };
     if (!LS.get('aparelho', null)) mostrar('config');
-    else if (!estado.operador) mostrar('turno');
+    else if (!estado.operador || !estado.ponto) mostrar('turno');
     else mostrar('venda');
   }),
   aba: (el) => sairComCuidado(() => { estado.abaAdmin = el.dataset.aba; renderAdmin(); }),
@@ -1901,7 +2078,7 @@ const ACOES = {
     atualizarLinhaProduto(id);
   },
   mover: (el) => moverProduto(el.dataset.id, Number(el.dataset.dir)),
-  'autorizar-este': () => { estado.aposLogin = 'admin'; estado.pontoEscolhido = null; mostrar('autorizar'); },
+  'autorizar-este': () => { estado.aposLogin = 'admin'; mostrar('autorizar'); },
   revogar: (el) => revogarAparelho(el.dataset.id, el.dataset.nome),
   'admin-senha': (el) => formRedefinirSenha(el.dataset.usuario),
   'admin-desativar': (el) => {
@@ -1932,13 +2109,15 @@ document.addEventListener('submit', (e) => {
   else if (tipo === 'autorizar') enviarAutorizar(form);
   else if (tipo === 'turno') {
     const nome = form.nome.value.trim();
+    const ponto = form.querySelector('input[name=ponto]:checked');
     if (!nome) {
       $('#erro-turno').hidden = false;
       form.nome.setAttribute('aria-invalid', 'true');
       form.nome.focus();
       return;
     }
-    comecarTurno(nome);
+    if (!ponto) return;
+    comecarTurno(nome, ponto.value);
   } else if (tipo === 'cancelar') enviarCancelamento(form);
   else if (tipo === 'produto') enviarFormProduto(form);
   else if (tipo === 'categoria') enviarFormCategoria(form);
@@ -1952,6 +2131,13 @@ document.addEventListener('input', (e) => {
   if (el.id === 'campo-entregue') {
     estado.entregue = el.value;
     atualizarPagamentoUI();
+  } else if (el.id === 'campo-cliente') {
+    estado.cliente = el.value;
+    atualizarPagamentoUI();
+  } else if (el.name === 'nome' && el.closest('form[data-form="turno"]')) {
+    $('#erro-turno').hidden = true;
+    el.removeAttribute('aria-invalid');
+    atualizarBotaoTurno(el.closest('form'));
   } else if (el.dataset.fech) {
     const f = estado.admin.fech;
     f.campos[el.dataset.fech] = el.value;
@@ -1976,12 +2162,11 @@ document.addEventListener('change', (e) => {
     estado.admin[qual] = el.value && el.value <= hoje() ? el.value : hoje();
     carregando();
     carregarAbaAdmin(true);
-  } else if (el.name === 'ponto' && el.closest('#form-autorizar')) {
-    estado.pontoEscolhido = el.value;
-    const nome = $('#form-autorizar [name=nome]');
-    if (!nome.value || /^Celular P[12]$/.test(nome.value)) nome.value = 'Celular ' + el.value;
-    const fila = LS.get('fila_vendas', []);
-    $('#tela-autorizar .rodape button').disabled = fila.length > 0;
+  } else if (el.name === 'ponto' && el.closest('form[data-form="turno"]')) {
+    atualizarBotaoTurno(el.closest('form'));
+  } else if (el.name === 'ficha-paga') {
+    estado.fichaPaga = el.value;
+    atualizarPagamentoUI();
   } else if (el.closest('form[data-form="cancelar"]')) {
     atualizarFormCancelar(el.closest('form'));
   }

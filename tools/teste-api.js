@@ -26,7 +26,7 @@ function hojeSP() {
 
 function venda(over) {
   return Object.assign({
-    id: crypto.randomUUID(), numero_pedido: 'P1-001', criado_em: new Date().toISOString(), operador: 'Teste',
+    id: crypto.randomUUID(), numero_pedido: 'P1-A001', criado_em: new Date().toISOString(), operador: 'Teste', ponto: 'P1',
     tipo: 'normal', forma_pagamento: 'pix', total_centavos: 1700, valor_recebido_centavos: 1700,
     itens: [
       { produto_id: 'p001', produto_nome: 'Salgado', categoria: 'comida', quantidade: 2, preco_unitario_centavos: 600 },
@@ -46,10 +46,17 @@ function venda(over) {
   confere('sessão inválida é recusada', !r.ok && r.codigo === 'sessao', r);
 
   console.log('Aparelhos');
-  const p1 = (await chamar('aparelho_autorizar', { nome: 'Celular P1', ponto: 'P1' }, adm)).dados;
-  const p2 = (await chamar('aparelho_autorizar', { nome: 'Celular P2', ponto: 'P2' }, adm)).dados;
-  confere('autoriza P1 e P2', p1.token && p2.token);
+  const antigo = await chamar('status', {}, { token: 'token-antigo' });
+  const planilhaAntiga = antigo.ok;
+  if (planilhaAntiga) confere('aparelho da versão anterior recebe a letra A', antigo.dados.aparelho.letra === 'A', antigo);
+  const p1 = (await chamar('aparelho_autorizar', { nome: 'Celular 1' }, adm)).dados;
+  const p2 = (await chamar('aparelho_autorizar', { nome: 'Celular 2' }, adm)).dados;
+  confere('autoriza sem escolher ponto', p1.token && p2.token);
+  const esperadas = planilhaAntiga ? ['B', 'C'] : ['A', 'B'];
+  confere('letras seguem a ordem de autorização', p1.letra === esperadas[0] && p2.letra === esperadas[1], [p1.letra, p2.letra]);
   const t1 = { token: p1.token }, t2 = { token: p2.token };
+  r = await chamar('status', { ponto: 'P2', pendentes: 0 }, t2);
+  confere('status devolve a letra do aparelho', r.ok && r.dados.aparelho.letra === p2.letra, r);
 
   r = await chamar('catalogo', {}, t1);
   confere('catálogo com 10 produtos', r.ok && r.dados.produtos.length === 10, r);
@@ -67,25 +74,43 @@ function venda(over) {
   r = await chamar('registrar_vendas', { vendas: [venda({ forma_pagamento: 'dinheiro', dinheiro_entregue_centavos: 1000 })] }, t1);
   confere('dinheiro menor que o total é rejeitado (R10)', r.dados.rejeitadas.length === 1, r);
 
-  r = await chamar('registrar_vendas', { vendas: [venda({ tipo: 'ficha_venda', forma_pagamento: 'a_pagar', valor_recebido_centavos: 0 })] }, t2);
+  r = await chamar('registrar_vendas', { vendas: [venda({ ponto: 'P2', tipo: 'ficha_venda', forma_pagamento: 'a_pagar', cliente: 'X', valor_recebido_centavos: 0 })] }, t2);
   confere('P2 não aceita ficha "a pagar" (R7)', r.dados.rejeitadas.length === 1, r);
-  r = await chamar('registrar_vendas', { vendas: [venda({ tipo: 'ficha_resgate', forma_pagamento: 'pix' })] }, t2);
+  r = await chamar('registrar_vendas', { vendas: [venda({ ponto: 'P2', tipo: 'ficha_resgate', forma_pagamento: 'pix' })] }, t2);
   confere('P2 resgate só aceita "já pago" (R7)', r.dados.rejeitadas.length === 1, r);
-  r = await chamar('registrar_vendas', { vendas: [venda({ tipo: 'ficha_resgate', forma_pagamento: 'ja_pago', valor_recebido_centavos: 0, numero_pedido: 'P2-001' })] }, t2);
+  r = await chamar('registrar_vendas', { vendas: [venda({ ponto: 'P2', tipo: 'ficha_resgate', forma_pagamento: 'ja_pago', valor_recebido_centavos: 0, numero_pedido: 'P2-B001' })] }, t2);
   confere('P2 resgate "já pago" aceito', r.dados.aceitas.length === 1, r);
+  r = await chamar('registrar_vendas', { vendas: [venda({ ponto: 'X9' })] }, t1);
+  confere('ponto inválido é recusado', r.dados.rejeitadas.length === 1, r);
+  const vP2noA = venda({ ponto: 'P2', numero_pedido: 'P2-A001', forma_pagamento: 'credito' });
+  r = await chamar('registrar_vendas', { vendas: [vP2noA] }, t1);
+  const planilha0 = await (await fetch(BASE.replace('/api', '/planilha'))).json();
+  const linhaP2 = planilha0.vendas.find((l) => l[0] === vP2noA.id);
+  confere('o mesmo aparelho atende no P2 (ponto vem da venda)', r.dados.aceitas.length === 1 && linhaP2[5] === 'P2', linhaP2);
 
   const vDin = venda({ forma_pagamento: 'dinheiro', dinheiro_entregue_centavos: 2000, troco_centavos: 300, numero_pedido: 'P1-002' });
   r = await chamar('registrar_vendas', { vendas: [vDin] }, t1);
   confere('dinheiro com troco aceito', r.dados.aceitas.length === 1, r);
 
-  console.log('Fichas a pagar (R9)');
-  const ficha = venda({ tipo: 'ficha_venda', forma_pagamento: 'a_pagar', valor_recebido_centavos: 0, numero_pedido: 'P1-003' });
+  console.log('Fichas a pagar (R9) com nome');
+  const ficha = venda({ tipo: 'ficha_venda', forma_pagamento: 'a_pagar', cliente: '  Maria   Souza ', valor_recebido_centavos: 0, numero_pedido: 'P1-A003' });
   await chamar('registrar_vendas', { vendas: [ficha] }, t1);
   r = await chamar('resumo_dia', { data: hojeSP() }, adm);
   confere('indicador sobe para 17,00', r.dados.fichas_a_pagar_acumulado_centavos === 1700, r.dados.fichas_a_pagar_acumulado_centavos);
-  await chamar('registrar_vendas', { vendas: [venda({ tipo: 'ficha_resgate', forma_pagamento: 'pix', numero_pedido: 'P1-004' })] }, t1);
+  r = await chamar('fichas_a_pagar', {}, t2);
+  const fm = r.dados.fichas.find((f) => f.id === ficha.id);
+  confere('outro aparelho vê a ficha pendente com o nome', fm && fm.cliente === 'Maria Souza' && !fm.paga, r.dados.fichas);
+  confere('a lista traz os itens da ficha', fm && fm.itens.length === 2 && fm.itens[0].produto_nome === 'Salgado', fm);
+  await chamar('registrar_vendas', { vendas: [venda({ tipo: 'ficha_resgate', forma_pagamento: 'pix', numero_pedido: 'P1-B004', cliente: 'Maria Souza', ficha_paga_id: ficha.id })] }, t2);
   r = await chamar('resumo_dia', { data: hojeSP() }, adm);
   confere('resgate pago com Pix zera o indicador', r.dados.fichas_a_pagar_acumulado_centavos === 0, r.dados.fichas_a_pagar_acumulado_centavos);
+  const fm2 = r.dados.fichas_a_pagar.find((f) => f.id === ficha.id);
+  confere('ficha aparece como paga, com a forma', fm2 && fm2.paga && fm2.paga_forma === 'pix', fm2);
+  // Vendas do dia que não são resgate: 4 com 2 salgados cada. Os 2 resgates (3 itens cada) ficam de fora.
+  confere('Mais vendidos não conta o resgate (Salgado = 8, resgatados = 6 itens)',
+    r.dados.por_produto.find((p) => p.produto_nome === 'Salgado').quantidade === 8 && r.dados.itens_resgatados === 6,
+    [r.dados.por_produto, r.dados.itens_resgatados]);
+  confere('vendas por atendente e ponto', r.dados.por_operador.some((o) => o.operador === 'Teste' && o.ponto === 'P1'), r.dados.por_operador);
 
   console.log('Cancelamento');
   r = await chamar('cancelar_venda', { id: v1.id, motivo: '' }, t1);
@@ -99,6 +124,20 @@ function venda(over) {
   confere('cancelada sai dos totais (Pix P1 = 17,00 do resgate)', P1.por_forma.pix === 1700, P1.por_forma);
   confere('cancelada aparece na lista', P1.cancelamentos.length === 1 && P1.cancelamentos[0].motivo === 'lançada errado', P1.cancelamentos);
   confere('dinheiro P1 = 17,00', P1.por_forma.dinheiro === 1700, P1.por_forma);
+
+  console.log('Compatibilidade com vendas da versão anterior');
+  const semPonto = venda({ numero_pedido: 'P1-099' });
+  delete semPonto.ponto;
+  r = await chamar('registrar_vendas', { vendas: [semPonto] }, t1);
+  confere('venda sem ponto de aparelho novo é recusada (não há ponto do aparelho)', r.dados.rejeitadas.length === 1, r);
+  if (planilhaAntiga) {
+    const velha = venda({ tipo: 'ficha_venda', forma_pagamento: 'a_pagar', valor_recebido_centavos: 0, numero_pedido: 'P1-010' });
+    delete velha.ponto;
+    r = await chamar('registrar_vendas', { vendas: [velha] }, { token: 'token-antigo' });
+    const pl = await (await fetch(BASE.replace('/api', '/planilha'))).json();
+    const lv = pl.vendas.find((l) => l[0] === velha.id);
+    confere('venda da fila antiga usa o ponto do aparelho e recebe "(sem nome)"', r.dados.aceitas.length === 1 && lv[5] === 'P1' && lv[17] === '(sem nome)', lv);
+  }
 
   console.log('Preço muda só para vendas novas (R2)');
   const prods = (await chamar('produtos_listar', {}, adm)).dados.produtos;

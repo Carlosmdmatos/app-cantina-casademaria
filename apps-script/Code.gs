@@ -21,10 +21,12 @@ const FORMAS_PAGAS = ['dinheiro', 'debito', 'credito', 'pix'];
 const ESQUEMA = {
   categorias: ['id', 'nome', 'ativo', 'ordem', 'atualizado_em', 'atualizado_por'],
   produtos:['id', 'nome', 'categoria', 'preco_centavos', 'ativo', 'ordem', 'atualizado_em', 'atualizado_por'],
-  aparelhos: ['id', 'nome', 'ponto', 'token_hash', 'ativo', 'criado_em', 'ultima_sincronizacao', 'pendentes'],
+  // aparelhos.ponto = último ponto em que o aparelho atendeu (o ponto é escolhido a cada turno).
+  aparelhos: ['id', 'nome', 'ponto', 'token_hash', 'ativo', 'criado_em', 'ultima_sincronizacao', 'pendentes', 'letra'],
+  // vendas.cliente = médium da ficha "a pagar" (ou quem pagou no resgate); ficha_paga_id = ficha "a pagar" quitada no resgate.
   vendas: ['id', 'numero_pedido', 'criado_em', 'recebido_em', 'data', 'ponto', 'aparelho_id', 'operador', 'tipo',
     'forma_pagamento', 'total_centavos', 'valor_recebido_centavos', 'dinheiro_entregue_centavos', 'troco_centavos',
-    'status', 'cancelada_em', 'motivo_cancelamento'],
+    'status', 'cancelada_em', 'motivo_cancelamento', 'cliente', 'ficha_paga_id'],
   itens_venda: ['venda_id', 'produto_id', 'produto_nome', 'categoria', 'quantidade', 'preco_unitario_centavos', 'subtotal_centavos'],
   fechamentos: ['id', 'data', 'ponto', 'credito_app_centavos', 'debito_app_centavos', 'pix_app_centavos',
     'credito_maquininha_centavos', 'debito_maquininha_centavos', 'pix_maquininha_centavos',
@@ -70,6 +72,7 @@ function configurarPlanilha() {
   });
   carregarCategoriasIniciais();
   carregarCardapioInicial();
+  PropertiesService.getScriptProperties().setProperty('versao_esquema', VERSAO_ESQUEMA);
   Logger.log('Planilha configurada.');
 }
 
@@ -83,6 +86,35 @@ function prepararAba(sh, nome) {
       sh.getRange(1, i + 1, sh.getMaxRows(), 1).setNumberFormat('@');
     }
   });
+}
+
+// Planilhas criadas com uma versão anterior do app são atualizadas sozinhas na primeira chamada:
+// abas e colunas novas e a letra de cada aparelho. Roda uma vez por versão do esquema.
+const VERSAO_ESQUEMA = '2';
+
+function migrarSeNecessario() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('versao_esquema') === VERSAO_ESQUEMA) return;
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  garantirCategorias();
+  Object.keys(ESQUEMA).forEach(function (nome) {
+    const sh = ss.getSheetByName(nome);
+    if (!sh) { prepararAba(ss.insertSheet(nome), nome); return; }
+    const cab = ESQUEMA[nome];
+    const atual = sh.getRange(1, 1, 1, cab.length).getValues()[0];
+    if (atual.join('|') !== cab.join('|')) prepararAba(sh, nome);
+  });
+  lerTabela('aparelhos').forEach(function (a, i) {
+    if (!a.letra) { a.letra = letraDoIndice(i); gravarLinha('aparelhos', a); }
+  });
+  props.setProperty('versao_esquema', VERSAO_ESQUEMA);
+}
+
+// 0 → A, 25 → Z, 26 → AA… A letra de um aparelho nunca é reaproveitada.
+function letraDoIndice(i) {
+  let n = i + 1, s = '';
+  while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }
+  return s;
 }
 
 // Planilhas criadas antes da aba "categorias" ganham a aba sozinhas, na primeira chamada.
@@ -172,7 +204,8 @@ const ACOES_APARELHO = {
   status: acaoStatus,
   catalogo: acaoCatalogo,
   registrar_vendas: acaoRegistrarVendas,
-  cancelar_venda: acaoCancelarVenda
+  cancelar_venda: acaoCancelarVenda,
+  fichas_a_pagar: acaoFichasAPagar
 };
 
 const ACOES_ADMIN = {
@@ -196,7 +229,7 @@ const ACOES_ADMIN = {
 function executar(corpo) {
   const acao = String(corpo.acao || '');
   const dados = corpo.dados || {};
-  garantirCategorias();
+  migrarSeNecessario();
   if (acao === 'login') return acaoLogin(dados);
   if (ACOES_APARELHO[acao]) {
     const ap = autenticarAparelho(corpo.token);
@@ -206,6 +239,7 @@ function executar(corpo) {
     if (atual) {
       atual.ultima_sincronizacao = agoraISO();
       if (Number.isInteger(dados.pendentes) && dados.pendentes >= 0) atual.pendentes = dados.pendentes;
+      if (PONTOS.indexOf(dados.ponto) >= 0) atual.ponto = dados.ponto;
       gravarLinha('aparelhos', atual);
     }
     return r;
@@ -276,7 +310,40 @@ function acaoLogout(dados, usuario, sessao) {
  * ========================================================================= */
 
 function acaoStatus(ap) {
-  return { hora_servidor: agoraISO(), aparelho: { id: ap.id, nome: ap.nome, ponto: ap.ponto } };
+  const atual = lerTabela('aparelhos').filter(function (a) { return a.id === ap.id; })[0] || ap;
+  return { hora_servidor: agoraISO(), aparelho: { id: ap.id, nome: ap.nome, letra: atual.letra, ponto: ap.ponto } };
+}
+
+// Fichas "a pagar" de hoje (P1), de todos os aparelhos, com a situação de cada uma.
+function fichasAPagar(data) {
+  const vendas = lerTabela('vendas').filter(function (v) { return v.data === data && v.status === 'confirmada'; });
+  const pagas = {};
+  vendas.forEach(function (v) {
+    if (v.tipo === 'ficha_resgate' && v.ficha_paga_id) pagas[v.ficha_paga_id] = v;
+  });
+  const itens = itensPorVenda();
+  return vendas.filter(function (v) { return v.tipo === 'ficha_venda' && v.forma_pagamento === 'a_pagar'; })
+    .map(function (v) {
+      const pg = pagas[v.id];
+      return {
+        id: v.id, numero_pedido: v.numero_pedido, cliente: v.cliente, criado_em: v.criado_em, ponto: v.ponto,
+        total_centavos: v.total_centavos, itens: itens[v.id] || [],
+        paga: !!pg, paga_forma: pg ? pg.forma_pagamento : '', paga_em: pg ? pg.criado_em : ''
+      };
+    })
+    .sort(function (a, b) { return a.criado_em < b.criado_em ? -1 : 1; });
+}
+
+function itensPorVenda() {
+  const mapa = {};
+  lerTabela('itens_venda').forEach(function (it) {
+    (mapa[it.venda_id] = mapa[it.venda_id] || []).push({ produto_nome: it.produto_nome, quantidade: it.quantidade });
+  });
+  return mapa;
+}
+
+function acaoFichasAPagar() {
+  return { fichas: fichasAPagar(fmtData(new Date())) };
 }
 
 function acaoCatalogo() {
@@ -308,14 +375,18 @@ function acaoRegistrarVendas(ap, dados) {
     const id = String((v && v.id) || '');
     if (!id) { rejeitadas.push({ id: '', erro: 'Venda sem id.' }); return; }
     if (ids[id]) { duplicadas.push(id); return; }
-    const r = validarVenda(v, ap.ponto);
+    // O ponto vem da venda (escolhido no turno). Vendas antigas, sem ponto, usam o ponto do aparelho.
+    const ponto = PONTOS.indexOf(v.ponto) >= 0 ? v.ponto : ap.ponto;
+    if (PONTOS.indexOf(ponto) < 0) { rejeitadas.push({ id: id, erro: 'Venda sem ponto (P1 ou P2).' }); return; }
+    const r = validarVenda(v, ponto);
     if (r.erro) { rejeitadas.push({ id: id, erro: r.erro }); return; }
     linhasV.push(paraLinha('vendas', {
       id: id, numero_pedido: String(v.numero_pedido || ''), criado_em: r.criado_em, recebido_em: recebido,
-      data: r.data, ponto: ap.ponto, aparelho_id: ap.id, operador: String(v.operador || '').slice(0, 60),
+      data: r.data, ponto: ponto, aparelho_id: ap.id, operador: String(v.operador || '').slice(0, 60),
       tipo: v.tipo, forma_pagamento: v.forma_pagamento, total_centavos: r.total,
       valor_recebido_centavos: r.valor_recebido, dinheiro_entregue_centavos: r.entregue,
-      troco_centavos: r.troco, status: 'confirmada', cancelada_em: '', motivo_cancelamento: ''
+      troco_centavos: r.troco, status: 'confirmada', cancelada_em: '', motivo_cancelamento: '',
+      cliente: r.cliente, ficha_paga_id: r.ficha_paga_id
     }));
     r.itens.forEach(function (it) {
       linhasI.push(paraLinha('itens_venda', {
@@ -372,9 +443,14 @@ function validarVenda(v, ponto) {
     troco = entregue - soma;
   }
   const semReceber = v.forma_pagamento === 'a_pagar' || v.forma_pagamento === 'ja_pago';
+  let cliente = String(v.cliente || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  // Ficha "a pagar" sempre tem nome. Vendas que ficaram na fila de uma versão antiga do app chegam sem nome.
+  if (v.forma_pagamento === 'a_pagar' && !cliente) cliente = '(sem nome)';
+  const pagaNaRetirada = v.tipo === 'ficha_resgate' && FORMAS_PAGAS.indexOf(v.forma_pagamento) >= 0;
   return {
     itens: itens, total: soma, valor_recebido: semReceber ? 0 : soma, entregue: entregue, troco: troco,
-    criado_em: String(v.criado_em), data: fmtData(criado)
+    criado_em: String(v.criado_em), data: fmtData(criado),
+    cliente: cliente, ficha_paga_id: pagaNaRetirada && v.ficha_paga_id ? String(v.ficha_paga_id).slice(0, 64) : ''
   };
 }
 
@@ -535,7 +611,7 @@ function acaoAparelhosListar() {
   return {
     aparelhos: lerTabela('aparelhos').map(function (a) {
       return {
-        id: a.id, nome: a.nome, ponto: a.ponto, ativo: a.ativo, criado_em: a.criado_em,
+        id: a.id, nome: a.nome, letra: a.letra, ponto: a.ponto, ativo: a.ativo, criado_em: a.criado_em,
         ultima_sincronizacao: a.ultima_sincronizacao, pendentes: a.pendentes
       };
     })
@@ -544,10 +620,10 @@ function acaoAparelhosListar() {
 
 function acaoAparelhoAutorizar(dados, usuario) {
   const nome = String(dados.nome || '').trim();
-  const ponto = String(dados.ponto || '');
   if (!nome) falhar('Informe o nome do aparelho.');
-  if (PONTOS.indexOf(ponto) < 0) falhar('Ponto inválido.');
   const todos = lerTabela('aparelhos');
+  // A letra segue a ordem de autorização e nunca é reaproveitada (aparelhos revogados também contam).
+  const letra = letraDoIndice(todos.length);
   let maior = 0;
   todos.forEach(function (a) {
     const n = parseInt(String(a.id).replace(/\D/g, ''), 10) || 0;
@@ -557,11 +633,11 @@ function acaoAparelhoAutorizar(dados, usuario) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
   const agora = agoraISO();
   anexarLinhas(aba('aparelhos'), [paraLinha('aparelhos', {
-    id: id, nome: nome, ponto: ponto, token_hash: sha256(token), ativo: true,
-    criado_em: agora, ultima_sincronizacao: '', pendentes: 0
+    id: id, nome: nome, ponto: '', token_hash: sha256(token), ativo: true,
+    criado_em: agora, ultima_sincronizacao: '', pendentes: 0, letra: letra
   })]);
-  registrarLog(usuario, 'aparelho_autorizar', id + ' ' + nome + ' (' + ponto + ')');
-  return { aparelho_id: id, token: token, nome: nome, ponto: ponto };
+  registrarLog(usuario, 'aparelho_autorizar', id + ' ' + nome + ' (aparelho ' + letra + ')');
+  return { aparelho_id: id, token: token, nome: nome, letra: letra };
 }
 
 function acaoAparelhoRevogar(dados, usuario) {
@@ -639,7 +715,9 @@ function resumoDia(data) {
     };
   });
   const confirmadasDoDia = {};
+  const resgatesDoDia = {};
   const ultimaVendaPorAparelho = {};
+  const porOperador = {};
   let acumulado = 0;
 
   vendas.forEach(function (v) {
@@ -659,6 +737,9 @@ function resumoDia(data) {
       return;
     }
     confirmadasDoDia[v.id] = true;
+    if (v.tipo === 'ficha_resgate') resgatesDoDia[v.id] = true;
+    const op = (v.operador || '(sem nome)') + '|' + v.ponto;
+    porOperador[op] = (porOperador[op] || 0) + 1;
     p.qtd_vendas++;
     if (p.por_tipo[v.tipo] !== undefined) p.por_tipo[v.tipo]++;
     if (p.por_forma[v.forma_pagamento] !== undefined) p.por_forma[v.forma_pagamento] += v.valor_recebido_centavos;
@@ -669,9 +750,12 @@ function resumoDia(data) {
     }
   });
 
+  // Cada venda e cada ficha contam uma vez: a ficha conta quando é vendida, não quando é resgatada.
   const porProduto = {};
+  let itensResgatados = 0;
   lerTabela('itens_venda').forEach(function (it) {
     if (!confirmadasDoDia[it.venda_id]) return;
+    if (resgatesDoDia[it.venda_id]) { itensResgatados += it.quantidade; return; }
     const k = it.produto_nome;
     if (!porProduto[k]) porProduto[k] = { produto_nome: k, quantidade: 0, total_centavos: 0 };
     porProduto[k].quantidade += it.quantidade;
@@ -683,14 +767,20 @@ function resumoDia(data) {
     hora_servidor: agoraISO(),
     aparelhos: lerTabela('aparelhos').filter(function (a) { return a.ativo; }).map(function (a) {
       return {
-        id: a.id, nome: a.nome, ponto: a.ponto, ultima_sincronizacao: a.ultima_sincronizacao,
+        id: a.id, nome: a.nome, letra: a.letra, ponto: a.ponto, ultima_sincronizacao: a.ultima_sincronizacao,
         pendentes: a.pendentes, ultima_venda: ultimaVendaPorAparelho[a.id] || ''
       };
     }),
     pontos: pontos,
     fichas_a_pagar_acumulado_centavos: acumulado,
+    fichas_a_pagar: fichasAPagar(data),
     por_produto: Object.keys(porProduto).map(function (k) { return porProduto[k]; })
       .sort(function (a, b) { return b.quantidade - a.quantidade; }),
+    itens_resgatados: itensResgatados,
+    por_operador: Object.keys(porOperador).map(function (k) {
+      const partes = k.split('|');
+      return { operador: partes[0], ponto: partes[1], qtd_vendas: porOperador[k] };
+    }).sort(function (a, b) { return b.qtd_vendas - a.qtd_vendas; }),
     fechamento_existente: fechamentoExistente(data)
   };
 }

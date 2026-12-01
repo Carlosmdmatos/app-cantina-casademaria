@@ -127,8 +127,15 @@ vm.runInContext(fs.readFileSync(path.join(RAIZ, 'apps-script', 'Code.gs'), 'utf8
 
 contexto.configurarPlanilha();
 contexto.criarPrimeiroAdmin();
-// SIMULAR_PLANILHA_ANTIGA=1 apaga a aba "categorias", como numa planilha criada antes dela existir.
-if (process.env.SIMULAR_PLANILHA_ANTIGA) delete folhas.categorias;
+// SIMULAR_PLANILHA_ANTIGA=1 deixa a planilha como na primeira versão do app: sem a aba "categorias",
+// sem as colunas novas e com um aparelho antigo (token "token-antigo", P1, sem letra).
+if (process.env.SIMULAR_PLANILHA_ANTIGA) {
+  delete folhas.categorias;
+  props.delete('versao_esquema');
+  folhas.aparelhos.dados[0] = folhas.aparelhos.dados[0].slice(0, 8);
+  folhas.vendas.dados[0] = folhas.vendas.dados[0].slice(0, 17);
+  folhas.aparelhos.dados.push(['a01', 'Celular antigo', 'P1', contexto.sha256('token-antigo'), true, '2026-11-29T08:00:00-03:00', '', 0]);
+}
 
 /* ---------- HTTP ---------- */
 

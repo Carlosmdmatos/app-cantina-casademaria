@@ -25,12 +25,12 @@ A versão 1 do app deve:
 
 | Item | Situação |
 |---|---|
-| Pontos de venda | **P1:** membros da comunidade. **P2:** público de fora. |
+| Pontos de venda | **P1:** médiuns. **P2:** público de fora. |
 | Pessoas por ponto | 1 atendente (P1 ou P2), que informa preços, soma e cobra; 1 distribuidor, que entrega os produtos. |
 | Maquininhas | 2, uma por ponto. Ambas aceitam crédito, débito e Pix. |
 | Dinheiro | Um único caixa para os dois pontos, inclusive para o troco. |
 | Reservas | Fichas impressas genéricas ("RESERVA DE SALGADO", "RESERVA DE REFRI", "RESERVA DE SUCO", "RESERVA DE BALA"). |
-| Pagamento das reservas | **P2 (público):** sempre paga antes. **P1 (membros):** pode pagar antes ou na retirada, na base da boa-fé. Isso não gera problemas e deve continuar assim. |
+| Pagamento das reservas | **P2 (público):** sempre paga antes. **P1 (médiuns):** pode pagar na hora ou na retirada, sempre no mesmo dia. Quem fica "a pagar" tem o nome anotado (antes no caderno, agora no app). |
 | Volume no dia de pico | Cerca de 12 vendas no P1 e 25 no P2. |
 | Estoque | Único para os dois pontos (fora da v1). |
 | Fechamento | Uma vez por dia, no fim do dia. |
@@ -42,12 +42,12 @@ A versão 1 do app deve:
 | Tema | Decisão |
 |---|---|
 | Catálogo das maquininhas | Não será usado. O app é separado da maquininha, e a conferência é feita por totais, não por comprovante. |
-| Aparelhos | Um celular ou tablet fixo da cantina em cada ponto, não o celular pessoal do atendente. |
+| Aparelhos | Celulares ou tablets da cantina, não o celular pessoal do atendente. Qualquer aparelho autorizado pode atender no P1 ou no P2: o ponto é escolhido a cada início de turno. Cada aparelho tem uma letra (A, B, C…) que aparece no número do pedido. |
 | Internet | O app precisa funcionar sem internet e enviar as vendas quando a conexão voltar. |
 | Base de dados | Uma só para os dois pontos. Cada venda registra o ponto e quem lançou. |
 | Fichas | Continuam exatamente como estão. O app registra a venda e o resgate de cada ficha. |
 | Fichas no P2 | Sempre pagas antes. |
-| Fichas no P1 | Podem ser "a pagar". Na retirada, o atendente pergunta se já foi pago e confia na resposta. |
+| Fichas no P1 | Podem ser "a pagar", com o nome do médium (obrigatório). O pagamento é feito no mesmo dia, na retirada; o atendente escolhe na lista de quem está pagando. |
 | Fechamento | Diário. Cartão e Pix conferidos por ponto, com a maquininha do ponto. Dinheiro conferido uma vez, para os dois pontos juntos. |
 | Administração | Área com login e senha para produtos, preços, aparelhos, administradores e fechamento. |
 | Estoque | Fica para uma versão futura. |
@@ -76,7 +76,7 @@ flowchart LR
 4. **Dinheiro em centavos:** guardar e calcular todos os valores como inteiros em centavos (R$ 4,50 = `450`). Isso evita os erros de arredondamento de números com vírgula. O formato R$ é aplicado só na hora de mostrar.
 5. **Fuso horário:** configurar o projeto do Apps Script para `America/Sao_Paulo`. O campo `data` (AAAA-MM-DD) de cada venda é calculado no servidor a partir de `criado_em`, nesse fuso.
 6. **Implantação:** cada alteração no código do Apps Script exige uma nova versão da implantação (Implantar → Gerenciar implantações → Editar → Nova versão). Sem isso, a URL continua rodando o código antigo.
-7. **Ponto e aparelho vêm do token:** o servidor descobre o ponto e o aparelho pelo token enviado, nunca por um campo do corpo da requisição.
+7. **Aparelho vem do token; ponto vem da venda:** o servidor descobre o aparelho pelo token. O ponto (P1/P2) vem de cada venda, porque é escolhido no início do turno; o servidor aceita só `P1` ou `P2` e aplica as regras de cada ponto (R7).
 
 ---
 
@@ -116,19 +116,20 @@ Criadas, renomeadas, ordenadas e tiradas da venda pela área de administrador. N
 |---|---|---|
 | id | texto | Ex.: `a01` |
 | nome | texto | Ex.: `Celular P1` |
-| ponto | texto | `P1` ou `P2` |
+| ponto | texto | Último ponto em que o aparelho atendeu (`P1` ou `P2`) |
 | token_hash | texto | SHA-256 do token do aparelho. O token em si nunca fica gravado. |
 | ativo | booleano | Aparelho revogado não consegue enviar nada |
 | criado_em | data/hora | |
 | ultima_sincronizacao | data/hora | Atualizada a cada chamada do aparelho |
 | pendentes | inteiro | Quantas vendas o aparelho informou ter na fila |
+| letra | texto | `A`, `B`, `C`… na ordem de autorização. Nunca muda nem é reaproveitada. |
 
 ### 5.3 `vendas`
 
 | Coluna | Tipo | Descrição |
 |---|---|---|
 | id | texto | UUID gerado no aparelho, no momento da confirmação |
-| numero_pedido | texto | Ex.: `P1-007`. Sequencial por aparelho e por dia; serve só para mostrar ao distribuidor. |
+| numero_pedido | texto | Ex.: `P1-A007` (ponto + letra do aparelho + contador do dia do aparelho). Serve só para o distribuidor; para análises use `id`, `ponto`, `aparelho_id` e `data`. |
 | criado_em | data/hora | Hora do aparelho |
 | recebido_em | data/hora | Hora do servidor |
 | data | texto | AAAA-MM-DD no fuso de São Paulo |
@@ -144,6 +145,8 @@ Criadas, renomeadas, ordenadas e tiradas da venda pela área de administrador. N
 | status | texto | `confirmada` ou `cancelada` |
 | cancelada_em | data/hora | |
 | motivo_cancelamento | texto | |
+| cliente | texto | Médium da ficha `a_pagar` (obrigatório) ou quem pagou no resgate |
+| ficha_paga_id | texto | No resgate pago na hora: `id` da ficha `a_pagar` que foi quitada |
 
 ### 5.4 `itens_venda`
 
@@ -232,7 +235,8 @@ Criadas, renomeadas, ordenadas e tiradas da venda pela área de administrador. N
 | `ficha_resgate` | **já pago**, dinheiro, débito, crédito, Pix | **já pago** (única opção) |
 
 - **R8.** Todos os produtos de um mesmo tipo têm o mesmo preço (todo salgado custa igual, todo refrigerante custa igual, seja Coca-Cola ou Guaraná). Por isso o cardápio da v1 é por tipo (Salgado, Refrigerante, Suco, Bala...), sem sabores, e cada ficha impressa corresponde a um produto do cardápio: ficha de salgado = produto "Salgado". Na venda de ficha, o atendente lança esse produto e, depois do pagamento, entrega as fichas impressas. No resgate, lança o mesmo produto. Sabores podem ser acrescentados quando o estoque entrar, sem mudar preços.
-- **R9. Indicador de fichas a pagar (P1):** valor total das `ficha_venda` com `a_pagar` − valor total dos `ficha_resgate` pagos na hora. É mostrado acumulado e por dia. Um saldo positivo quer dizer que há fichas entregues e ainda não pagas (ou alguém disse "já pago" sem ter pago). O indicador é só informativo e não bloqueia nada.
+- **R9. Indicador de fichas a pagar (P1):** valor total das `ficha_venda` com `a_pagar` − valor total dos `ficha_resgate` pagos na hora. Além do indicador, o resumo e o fechamento listam as fichas `a_pagar` do dia com o nome do médium e a situação (pendente ou paga na retirada, pela ligação `ficha_paga_id`). É só informativo e não bloqueia nada.
+- **R14. Mais vendidos:** cada venda e cada ficha contam uma vez; a ficha conta quando é vendida, e o resgate fica de fora (aparece só como "itens de fichas resgatadas").
 - **R10. Dinheiro:** troco = valor entregue − total. Não é possível confirmar se o valor entregue for menor que o total.
 - **R11. Cancelamento:** o atendente pode cancelar vendas do próprio aparelho feitas no mesmo dia, informando o motivo. Os cancelamentos aparecem no fechamento.
 - **R12. Fechamento:** só um administrador pode fazer. Antes de salvar, o app avisa se algum aparelho ativo tem vendas pendentes ou ficou sem sincronizar depois da última venda conhecida. O fechamento pode ser refeito; a versão anterior fica registrada no `log_admin`.
@@ -261,10 +265,11 @@ Use `token` nas ações de aparelho e `sessao` nas ações de admin.
 
 | Ação | Dados enviados | Retorno |
 |---|---|---|
-| `status` | `{ pendentes }` | `{ hora_servidor, aparelho: { id, nome, ponto } }` |
+| `status` | `{ pendentes, ponto }` | `{ hora_servidor, aparelho: { id, nome, letra, ponto } }` |
 | `catalogo` | — | `{ produtos: [...], atualizado_em }` (só os ativos, por `ordem`) |
 | `registrar_vendas` | `{ vendas: [ ... ] }` | `{ aceitas: [id], duplicadas: [id], rejeitadas: [{ id, erro }] }` |
 | `cancelar_venda` | `{ id, motivo }` | `{}` |
+| `fichas_a_pagar` | — | `{ fichas: [{ id, numero_pedido, cliente, itens, total_centavos, paga, paga_forma }] }` (de hoje, todos os aparelhos) |
 
 Exemplo de `registrar_vendas`:
 
@@ -308,7 +313,7 @@ Exemplo de `registrar_vendas`:
 | `categoria_salvar` | `{ categoria: { id?, nome, ativo } }` (sem `id` = nova) | `{ categoria }` |
 | `categorias_ordenar` | `{ ids }` | `{}` |
 | `aparelhos_listar` | — | `{ aparelhos: [...] }` |
-| `aparelho_autorizar` | `{ nome, ponto }` | `{ aparelho_id, token }`. O token aparece só nesta resposta e fica guardado no próprio aparelho. |
+| `aparelho_autorizar` | `{ nome }` | `{ aparelho_id, letra, token }`. O token aparece só nesta resposta e fica guardado no próprio aparelho. |
 | `aparelho_revogar` | `{ id }` | `{}` |
 | `admins_listar` | — | `{ admins: [{ usuario, ativo }] }` |
 | `admin_salvar` | `{ usuario, senha?, ativo }` | `{}` |
@@ -371,13 +376,13 @@ Exemplo de `registrar_vendas`:
 - **Quando reenviar:** logo após confirmar uma venda, no evento `online`, a cada 30 segundos e ao abrir o app.
 - Chamar `navigator.storage.persist()` na primeira abertura, para o navegador não apagar os dados.
 - **Histórico do dia:** as vendas do dia ficam guardadas no aparelho, para a tela de histórico funcionar sem internet.
-- **Número do pedido:** contador diário no `localStorage`, com o prefixo do ponto.
+- **Número do pedido:** contador diário no `localStorage`, com o prefixo do ponto e a letra do aparelho (ex.: `P1-A007`).
 - **Aviso fixo no topo:** "3 vendas aguardando internet" ou "Tudo sincronizado".
 
 ### 8.3 Telas do atendente
 
-0. **Configurar aparelho** (só na primeira vez): login de administrador → nome do aparelho → ponto (P1/P2) → "Autorizar". O token fica salvo no aparelho, e o ponto fica fixo nele.
-1. **Início do turno:** campo "Seu nome" (o último nome usado já vem preenchido) e o botão "Começar". O ponto aparece no topo, mas não pode ser trocado.
+0. **Configurar aparelho** (só na primeira vez): login de administrador → nome do aparelho → "Autorizar". O token e a letra ficam salvos no aparelho.
+1. **Início do turno:** nome do atendente (o último já vem preenchido, com atalhos dos nomes usados) e o ponto, P1 ou P2, que **nunca vem marcado**. Trocar atendente ou ponto: Menu → "Trocar atendente ou ponto".
 2. **Venda:**
    - Seletor de modo no topo: **Venda** | **Vender ficha** | **Resgatar ficha**. Os modos de ficha têm uma faixa colorida bem visível.
    - Os produtos aparecem agrupados por categoria (Bebidas, Comidas, Doces) numa tela só, com botões grandes. Cada toque soma 1 unidade, e o botão mostra a quantidade.
@@ -426,12 +431,12 @@ flowchart TD
     D --> G["Mostra total, escolhe dinheiro, débito, crédito ou Pix"]
     E --> H{Ponto?}
     H -- P2 --> G
-    H -- P1 --> I{Membro paga agora?}
+    H -- P1 --> I{Médium paga agora?}
     I -- Sim --> G
     I -- Não --> X["Forma: a pagar"]
     F --> J{Ponto?}
     J -- P2 --> K["Forma: já pago"]
-    J -- P1 --> L{Membro diz que já pagou?}
+    J -- P1 --> L{Médium diz que já pagou?}
     L -- Sim --> K
     L -- Não --> G
     G --> M{Dinheiro?}

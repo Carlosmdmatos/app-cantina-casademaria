@@ -54,9 +54,21 @@ Versão: Nova versão → Implantar**. A URL continua a mesma. Sem isso, a URL c
 
 1. Abra o endereço do GitHub Pages no **Chrome** do celular.
 2. Menu ⋮ → **Adicionar à tela inicial** (ou **Instalar app**).
-3. Abra o app pelo ícone → **Configurar aparelho** → login de administrador → nome e ponto (P1 ou P2) → **Autorizar**.
+3. Abra o app pelo ícone → **Configurar aparelho** → login de administrador → nome do aparelho → **Autorizar**.
+   O aparelho recebe uma letra (A, B, C…), que aparece no número dos pedidos (ex.: P1-A007).
 
-Para trocar um celular perdido: na área de administrador, aba **Aparelhos**, toque em **Revogar**.
+Em cada início de turno, o atendente informa o nome e escolhe o ponto: **P1 (médiuns)** ou **P2 (público)**.
+Qualquer aparelho pode atender em qualquer ponto. Para trocar: **Menu → Trocar atendente ou ponto**.
+
+Para trocar um celular perdido: na área de administrador, aba **Aparelhos**, toque em **Revogar acesso**.
+A letra dele não é reaproveitada.
+
+## Fichas de reserva
+
+- **P2 (público):** paga na hora. No resgate, "Já pago".
+- **P1 (médiuns):** paga na hora ou fica **"A pagar"**, com o nome do médium (obrigatório). O pagamento é feito no
+  mesmo dia, na retirada: o atendente escolhe a forma e toca no nome de quem está pagando.
+- O **Resumo** e o **Fechamento** mostram as fichas "a pagar" do dia, com nome e situação (pendente ou paga).
 
 ## Categorias e produtos
 
