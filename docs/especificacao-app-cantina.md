@@ -90,9 +90,22 @@ Todas as colunas terminadas em `_centavos` são números inteiros. Datas e horas
 |---|---|---|
 | id | texto | Ex.: `p001`. Nunca muda. |
 | nome | texto | Ex.: `Salgado` |
-| categoria | texto | `bebida`, `comida` ou `doce` |
+| categoria | texto | `id` de uma linha da aba `categorias` (ex.: `comida`, `bebida`, `doce`, `kits`) |
 | preco_centavos | inteiro | Preço atual |
 | ativo | booleano | Produto inativo não aparece na tela de venda |
+| ordem | inteiro | Posição na tela de venda |
+| atualizado_em | data/hora | |
+| atualizado_por | texto | Usuário administrador |
+
+### 5.1.1 `categorias` (acrescentada depois da v1)
+
+Criadas, renomeadas, ordenadas e tiradas da venda pela área de administrador. Não são apagadas, para não perder o histórico. A aba é criada sozinha, com Comidas, Bebidas e Doces, se a planilha ainda não a tiver.
+
+| Coluna | Tipo | Descrição |
+|---|---|---|
+| id | texto | Gerado a partir do nome na criação (ex.: `kits`). Nunca muda. |
+| nome | texto | Nome mostrado nas telas (ex.: `Kits`) |
+| ativo | booleano | Categoria inativa esconde todos os produtos dela na tela de venda |
 | ordem | inteiro | Posição na tela de venda |
 | atualizado_em | data/hora | |
 | atualizado_por | texto | Usuário administrador |
@@ -290,6 +303,10 @@ Exemplo de `registrar_vendas`:
 | `logout` | — | `{}` |
 | `produtos_listar` | — | `{ produtos: [...] }` (inclui inativos) |
 | `produto_salvar` | `{ produto }` (sem `id` = novo) | `{ produto }` |
+| `produtos_ordenar` | `{ ids }` | `{}` |
+| `categorias_listar` | — | `{ categorias: [{ id, nome, ativo, ordem, qtd_produtos }] }` |
+| `categoria_salvar` | `{ categoria: { id?, nome, ativo } }` (sem `id` = nova) | `{ categoria }` |
+| `categorias_ordenar` | `{ ids }` | `{}` |
 | `aparelhos_listar` | — | `{ aparelhos: [...] }` |
 | `aparelho_autorizar` | `{ nome, ponto }` | `{ aparelho_id, token }`. O token aparece só nesta resposta e fica guardado no próprio aparelho. |
 | `aparelho_revogar` | `{ id }` | `{}` |
@@ -376,6 +393,7 @@ Exemplo de `registrar_vendas`:
 
 1. **Login:** usuário e senha.
 2. **Produtos:** lista com nome, categoria, preço e ativo. Permite editar o preço na própria linha, criar produto, ativar ou desativar e mudar a ordem.
+   **Categorias:** criar, renomear, mudar a ordem e tirar da venda (a ação `catalogo` devolve também as categorias ativas, e o aparelho as guarda junto com o cardápio).
 3. **Aparelhos:** lista com última sincronização e pendentes. Permite revogar e "Autorizar este aparelho".
 4. **Administradores:** criar, desativar e trocar a própria senha.
 5. **Resumo do dia:** vendas por ponto, por forma de pagamento e por produto, fichas a pagar e cancelamentos.

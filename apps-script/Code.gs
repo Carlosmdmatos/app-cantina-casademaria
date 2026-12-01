@@ -5,7 +5,8 @@
  * Passo a passo completo no README.md do projeto.
  *
  * Funções para executar à mão no editor (uma vez):
- *   configurarPlanilha()   cria as abas, os cabeçalhos e o cardápio inicial
+ *   configurarPlanilha()   cria as abas, os cabeçalhos, as categorias e o cardápio inicial
+ *                          (a aba "categorias" também é criada sozinha se faltar)
  *   criarPrimeiroAdmin()   cria o primeiro administrador a partir das Propriedades do script
  */
 
@@ -14,12 +15,12 @@ const SESSAO_SEGUNDOS = 6 * 60 * 60;   // 6 horas (é o máximo do CacheService)
 const MAX_FALHAS_LOGIN = 5;
 const BLOQUEIO_SEGUNDOS = 15 * 60;
 const PONTOS = ['P1', 'P2'];
-const CATEGORIAS = ['bebida', 'comida', 'doce'];
 const TIPOS = ['normal', 'ficha_venda', 'ficha_resgate'];
 const FORMAS_PAGAS = ['dinheiro', 'debito', 'credito', 'pix'];
 
 const ESQUEMA = {
-  produtos: ['id', 'nome', 'categoria', 'preco_centavos', 'ativo', 'ordem', 'atualizado_em', 'atualizado_por'],
+  categorias: ['id', 'nome', 'ativo', 'ordem', 'atualizado_em', 'atualizado_por'],
+  produtos:['id', 'nome', 'categoria', 'preco_centavos', 'ativo', 'ordem', 'atualizado_em', 'atualizado_por'],
   aparelhos: ['id', 'nome', 'ponto', 'token_hash', 'ativo', 'criado_em', 'ultima_sincronizacao', 'pendentes'],
   vendas: ['id', 'numero_pedido', 'criado_em', 'recebido_em', 'data', 'ponto', 'aparelho_id', 'operador', 'tipo',
     'forma_pagamento', 'total_centavos', 'valor_recebido_centavos', 'dinheiro_entregue_centavos', 'troco_centavos',
@@ -34,6 +35,9 @@ const ESQUEMA = {
   admins: ['usuario', 'senha_hash', 'salt', 'ativo', 'criado_em'],
   log_admin: ['data_hora', 'usuario', 'acao', 'detalhe']
 };
+
+// Categorias iniciais (id, nome). Novas categorias são criadas pela área de administrador.
+const CATEGORIAS_INICIAIS = [['comida', 'Comidas'], ['bebida', 'Bebidas'], ['doce', 'Doces']];
 
 // Cardápio inicial (preços genéricos, em centavos). Mude depois pela área de administrador.
 const CARDAPIO_INICIAL = [
@@ -58,22 +62,45 @@ function configurarPlanilha() {
   Object.keys(ESQUEMA).forEach(function (nome) {
     let sh = ss.getSheetByName(nome);
     if (!sh) sh = ss.insertSheet(nome);
-    const cab = ESQUEMA[nome];
-    sh.getRange(1, 1, 1, cab.length).setValues([cab]).setFontWeight('bold');
-    sh.setFrozenRows(1);
-    // Colunas de texto como "texto simples", para o Planilhas não transformar datas e códigos.
-    cab.forEach(function (col, i) {
-      if (!ehNumerica(col) && !ehBooleana(col)) {
-        sh.getRange(1, i + 1, sh.getMaxRows(), 1).setNumberFormat('@');
-      }
-    });
+    prepararAba(sh, nome);
   });
   ['Página1', 'Planilha1', 'Sheet1'].forEach(function (n) {
     const sh = ss.getSheetByName(n);
     if (sh && sh.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(sh);
   });
+  carregarCategoriasIniciais();
   carregarCardapioInicial();
   Logger.log('Planilha configurada.');
+}
+
+function prepararAba(sh, nome) {
+  const cab = ESQUEMA[nome];
+  sh.getRange(1, 1, 1, cab.length).setValues([cab]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  // Colunas de texto como "texto simples", para o Planilhas não transformar datas e códigos.
+  cab.forEach(function (col, i) {
+    if (!ehNumerica(col) && !ehBooleana(col)) {
+      sh.getRange(1, i + 1, sh.getMaxRows(), 1).setNumberFormat('@');
+    }
+  });
+}
+
+// Planilhas criadas antes da aba "categorias" ganham a aba sozinhas, na primeira chamada.
+function garantirCategorias() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss.getSheetByName('categorias')) return;
+  prepararAba(ss.insertSheet('categorias'), 'categorias');
+  carregarCategoriasIniciais();
+}
+
+function carregarCategoriasIniciais() {
+  if (lerTabela('categorias').length > 0) return;
+  const agora = agoraISO();
+  anexarLinhas(aba('categorias'), CATEGORIAS_INICIAIS.map(function (c, i) {
+    return paraLinha('categorias', {
+      id: c[0], nome: c[1], ativo: true, ordem: (i + 1) * 10, atualizado_em: agora, atualizado_por: 'sistema'
+    });
+  }));
 }
 
 function carregarCardapioInicial() {
@@ -153,6 +180,9 @@ const ACOES_ADMIN = {
   produtos_listar: acaoProdutosListar,
   produto_salvar: acaoProdutoSalvar,
   produtos_ordenar: acaoProdutosOrdenar,
+  categorias_listar: acaoCategoriasListar,
+  categoria_salvar: acaoCategoriaSalvar,
+  categorias_ordenar: acaoCategoriasOrdenar,
   aparelhos_listar: acaoAparelhosListar,
   aparelho_autorizar: acaoAparelhoAutorizar,
   aparelho_revogar: acaoAparelhoRevogar,
@@ -166,6 +196,7 @@ const ACOES_ADMIN = {
 function executar(corpo) {
   const acao = String(corpo.acao || '');
   const dados = corpo.dados || {};
+  garantirCategorias();
   if (acao === 'login') return acaoLogin(dados);
   if (ACOES_APARELHO[acao]) {
     const ap = autenticarAparelho(corpo.token);
@@ -250,10 +281,17 @@ function acaoStatus(ap) {
 
 function acaoCatalogo() {
   const produtos = lerTabela('produtos');
+  const categorias = lerTabela('categorias').sort(porOrdem);
+  const ativas = {};
+  categorias.forEach(function (c) { if (c.ativo) ativas[c.id] = true; });
   let atualizado = '';
-  produtos.forEach(function (p) { if (p.atualizado_em > atualizado) atualizado = p.atualizado_em; });
+  produtos.concat(categorias).forEach(function (p) { if (p.atualizado_em > atualizado) atualizado = p.atualizado_em; });
   return {
-    produtos: produtos.filter(function (p) { return p.ativo; }).sort(porOrdem).map(produtoPublico),
+    // Produto de categoria "fora da venda" também fica fora da tela de venda.
+    produtos: produtos.filter(function (p) { return p.ativo && ativas[p.categoria]; }).sort(porOrdem).map(produtoPublico),
+    categorias: categorias.filter(function (c) { return c.ativo; }).map(function (c) {
+      return { id: c.id, nome: c.nome, ordem: c.ordem };
+    }),
     atualizado_em: atualizado
   };
 }
@@ -360,14 +398,14 @@ function acaoCancelarVenda(ap, dados) {
  * ========================================================================= */
 
 function acaoProdutosListar() {
-  return { produtos: lerTabela('produtos').sort(porOrdem).map(produtoPublico) };
+  return { produtos: lerTabela('produtos').sort(porOrdem).map(produtoPublico), categorias: categoriasComContagem() };
 }
 
 function acaoProdutoSalvar(dados, usuario) {
   const p = dados.produto || {};
   const nome = String(p.nome || '').trim();
   if (!nome) falhar('Informe o nome do produto.');
-  if (CATEGORIAS.indexOf(p.categoria) < 0) falhar('Categoria inválida.');
+  if (!lerTabela('categorias').some(function (c) { return c.id === p.categoria; })) falhar('Categoria inválida.');
   if (!Number.isInteger(p.preco_centavos) || p.preco_centavos < 0) falhar('Preço inválido.');
   const todos = lerTabela('produtos');
   const agora = agoraISO();
@@ -418,6 +456,78 @@ function acaoProdutosOrdenar(dados, usuario) {
     }
   });
   registrarLog(usuario, 'produtos_ordenar', ids.join(', '));
+  return {};
+}
+
+/* ---------- Categorias ---------- */
+
+function categoriasComContagem() {
+  const qtd = {};
+  lerTabela('produtos').forEach(function (p) { qtd[p.categoria] = (qtd[p.categoria] || 0) + 1; });
+  return lerTabela('categorias').sort(porOrdem).map(function (c) {
+    return { id: c.id, nome: c.nome, ativo: c.ativo, ordem: c.ordem, qtd_produtos: qtd[c.id] || 0 };
+  });
+}
+
+function acaoCategoriasListar() {
+  return { categorias: categoriasComContagem() };
+}
+
+function idDeNome(nome, usados) {
+  const base = nome.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'categoria';
+  let id = base, n = 2;
+  while (usados[id]) id = base + '_' + n++;
+  return id;
+}
+
+function acaoCategoriaSalvar(dados, usuario) {
+  const c = dados.categoria || {};
+  const nome = String(c.nome || '').trim().replace(/\s+/g, ' ');
+  if (!nome) falhar('Informe o nome da categoria.');
+  if (nome.length > 40) falhar('Use um nome com até 40 letras.');
+  const todas = lerTabela('categorias');
+  const repetida = todas.filter(function (x) { return x.nome.toLowerCase() === nome.toLowerCase() && x.id !== c.id; })[0];
+  if (repetida) falhar('Já existe a categoria "' + repetida.nome + '".');
+  const agora = agoraISO();
+  if (c.id) {
+    const atual = todas.filter(function (x) { return x.id === c.id; })[0];
+    if (!atual) falhar('Categoria não encontrada.');
+    const mudancas = [];
+    if (atual.nome !== nome) mudancas.push('nome: ' + atual.nome + ' → ' + nome);
+    const ativo = c.ativo !== false;
+    if (atual.ativo !== ativo) mudancas.push(ativo ? 'na venda' : 'fora da venda');
+    atual.nome = nome;
+    atual.ativo = ativo;
+    atual.atualizado_em = agora;
+    atual.atualizado_por = usuario;
+    gravarLinha('categorias', atual);
+    registrarLog(usuario, 'categoria_salvar', atual.id + ': ' + (mudancas.join('; ') || 'sem mudanças'));
+    return { categoria: { id: atual.id, nome: atual.nome, ativo: atual.ativo, ordem: atual.ordem } };
+  }
+  const usados = {};
+  let maiorOrdem = 0;
+  todas.forEach(function (x) { usados[x.id] = true; if (x.ordem > maiorOrdem) maiorOrdem = x.ordem; });
+  const nova = {
+    id: idDeNome(nome, usados), nome: nome, ativo: c.ativo !== false, ordem: maiorOrdem + 10,
+    atualizado_em: agora, atualizado_por: usuario
+  };
+  anexarLinhas(aba('categorias'), [paraLinha('categorias', nova)]);
+  registrarLog(usuario, 'categoria_salvar', 'nova: ' + nome + ' (' + nova.id + ')');
+  return { categoria: { id: nova.id, nome: nova.nome, ativo: nova.ativo, ordem: nova.ordem } };
+}
+
+function acaoCategoriasOrdenar(dados, usuario) {
+  const ids = Array.isArray(dados.ids) ? dados.ids : [];
+  const todas = lerTabela('categorias');
+  ids.forEach(function (id, i) {
+    const c = todas.filter(function (x) { return x.id === id; })[0];
+    if (c && c.ordem !== (i + 1) * 10) {
+      c.ordem = (i + 1) * 10;
+      gravarLinha('categorias', c);
+    }
+  });
+  registrarLog(usuario, 'categorias_ordenar', ids.join(', '));
   return {};
 }
 

@@ -127,6 +127,8 @@ vm.runInContext(fs.readFileSync(path.join(RAIZ, 'apps-script', 'Code.gs'), 'utf8
 
 contexto.configurarPlanilha();
 contexto.criarPrimeiroAdmin();
+// SIMULAR_PLANILHA_ANTIGA=1 apaga a aba "categorias", como numa planilha criada antes dela existir.
+if (process.env.SIMULAR_PLANILHA_ANTIGA) delete folhas.categorias;
 
 /* ---------- HTTP ---------- */
 

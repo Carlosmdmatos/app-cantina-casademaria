@@ -7,8 +7,9 @@
 const FORMAS = { dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito', pix: 'Pix', a_pagar: 'A pagar', ja_pago: 'Já pago' };
 const FORMAS_PAGAS = ['dinheiro', 'debito', 'credito', 'pix'];
 const MODOS = { normal: 'Venda', ficha_venda: 'Vender ficha', ficha_resgate: 'Resgatar ficha' };
-// Ordem em que as categorias aparecem nas telas (comidas primeiro: o salgado é o mais vendido).
-const CATEGORIAS = [['comida', 'Comidas'], ['bebida', 'Bebidas'], ['doce', 'Doces']];
+// As categorias vêm do servidor (aba Categorias da administração). Esta lista só é usada se o
+// cardápio guardado no aparelho for de antes das categorias existirem.
+const CATEGORIAS_PADRAO = [['comida', 'Comidas'], ['bebida', 'Bebidas'], ['doce', 'Doces']];
 const INTERVALO_SYNC = 30 * 1000;
 const INTERVALO_STATUS = 60 * 1000;
 const INTERVALO_CATALOGO = 10 * 60 * 1000;
@@ -69,7 +70,7 @@ const estado = {
   abaAdmin: 'resumo',
   toastAcao: null,
   folhaOk: null,
-  admin: { produtos: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null, sujos: {} }
+  admin: { produtos: null, categorias: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null, sujos: {} }
 };
 
 /* =========================================================================
@@ -644,10 +645,12 @@ const FAIXA_MODO = {
 
 function renderVenda() {
   const prods = catalogo().produtos || [];
-  const grupos = CATEGORIAS.map(([cat, titulo]) => {
+  const cats = catalogo().categorias;
+  const lista = cats && cats.length ? cats.map((c) => [c.id, c.nome]) : CATEGORIAS_PADRAO;
+  const grupos = lista.map(([cat, titulo]) => {
     const itens = prods.filter((p) => p.categoria === cat);
     if (!itens.length) return '';
-    return `<h2 class="cat">${titulo}</h2>
+    return `<h2 class="cat">${esc(titulo)}</h2>
       <div class="grade">${itens.map((p) => `
         <div class="prod" data-prod="${esc(p.id)}">
           <button class="toque" data-acao="adicionar" data-id="${esc(p.id)}">
@@ -1022,6 +1025,7 @@ const ABAS_ADMIN = [
   ['resumo', 'Resumo'],
   ['fechamento', 'Fechamento'],
   ['produtos', 'Produtos'],
+  ['categorias', 'Categorias'],
   ['aparelhos', 'Aparelhos'],
   ['admins', 'Administradores']
 ];
@@ -1050,7 +1054,12 @@ async function carregarAbaAdmin(forcar) {
   const a = estado.admin;
   const aba = estado.abaAdmin;
   try {
-    if (aba === 'produtos' && (forcar || !a.produtos)) a.produtos = (await apiAdmin('produtos_listar')).produtos;
+    if (aba === 'produtos' && (forcar || !a.produtos)) {
+      const r = await apiAdmin('produtos_listar');
+      a.produtos = r.produtos;
+      a.categorias = r.categorias;
+    }
+    if (aba === 'categorias' && (forcar || !a.categorias)) a.categorias = (await apiAdmin('categorias_listar')).categorias;
     if (aba === 'aparelhos' && (forcar || !a.aparelhos)) a.aparelhos = (await apiAdmin('aparelhos_listar')).aparelhos;
     if (aba === 'admins' && (forcar || !a.admins)) a.admins = (await apiAdmin('admins_listar')).admins;
     if (aba === 'resumo') {
@@ -1070,7 +1079,7 @@ async function carregarAbaAdmin(forcar) {
     return;
   }
   if (estado.tela !== 'admin' || estado.abaAdmin !== aba) return;
-  ({ produtos: renderProdutos, aparelhos: renderAparelhos, admins: renderAdmins, resumo: renderResumo, fechamento: renderFechamento })[aba]();
+  ({ produtos: renderProdutos, categorias: renderCategorias, aparelhos: renderAparelhos, admins: renderAdmins, resumo: renderResumo, fechamento: renderFechamento })[aba]();
 }
 
 function carregando() {
@@ -1364,8 +1373,14 @@ async function enviarFechamento() {
 
 /* ---------- Produtos ---------- */
 
+function categoriasAdmin() {
+  const cs = estado.admin.categorias;
+  return cs && cs.length ? cs : CATEGORIAS_PADRAO.map(([id, nome]) => ({ id, nome, ativo: true }));
+}
+
 function opcoesCategoria(sel) {
-  return CATEGORIAS.map(([c, t]) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${t}</option>`).join('');
+  return categoriasAdmin().map((c) =>
+    `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.nome)}${c.ativo ? '' : ' (fora da venda)'}</option>`).join('');
 }
 
 function linhaProduto(p, primeiro, ultimo) {
@@ -1394,12 +1409,136 @@ function renderProdutos() {
   $('#admin-conteudo').innerHTML = `
     <button class="btn prim w100" data-acao="produto-novo">+ Novo produto</button>
     <p class="sutil" style="margin:0">Mude o preço na própria linha e toque em Salvar. Produto “fora da venda” não aparece na tela de venda.</p>
-    ${CATEGORIAS.map(([cat, titulo]) => {
-      const lista = ps.filter((p) => p.categoria === cat);
+    ${categoriasAdmin().concat([{ id: null, nome: 'Sem categoria', ativo: true }]).map((c) => {
+      const conhecidas = new Set(categoriasAdmin().map((x) => x.id));
+      const lista = ps.filter((p) => (c.id === null ? !conhecidas.has(p.categoria) : p.categoria === c.id));
       if (!lista.length) return '';
-      return `<section class="cartao"><h3>${titulo}</h3>
+      return `<section class="cartao"><h3>${esc(c.nome)}${c.ativo ? '' : ' <span class="tag cancelada">Categoria fora da venda</span>'}</h3>
         ${lista.map((p, i) => linhaProduto(p, i === 0, i === lista.length - 1)).join('')}</section>`;
     }).join('')}`;
+}
+
+/* ---------- Categorias ---------- */
+
+function renderCategorias() {
+  const cs = estado.admin.categorias;
+  $('#admin-conteudo').innerHTML = `
+    <button class="btn prim w100" data-acao="categoria-nova">+ Nova categoria</button>
+    <p class="sutil" style="margin:0">A ordem desta lista é a ordem na tela de venda. Categoria “fora da venda” esconde todos os produtos dela.</p>
+    <section class="cartao">
+      ${cs.map((c, i) => `
+        <div class="prod-adm ${c.ativo ? '' : 'inativo'}">
+          <div class="l1"><b>${esc(c.nome)}</b><span class="sutil">${c.qtd_produtos} produto${c.qtd_produtos === 1 ? '' : 's'}</span></div>
+          <div class="l2">
+            <button class="chave" role="switch" aria-checked="${c.ativo}" data-acao="categoria-ativo" data-id="${esc(c.id)}">
+              <span class="trilho" aria-hidden="true"></span>${c.ativo ? 'Aparece na venda' : 'Fora da venda'}</button>
+            <button class="btn peq" data-acao="categoria-mover" data-id="${esc(c.id)}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir ${esc(c.nome)}">Subir</button>
+            <button class="btn peq" data-acao="categoria-mover" data-id="${esc(c.id)}" data-dir="1" ${i === cs.length - 1 ? 'disabled' : ''} aria-label="Descer ${esc(c.nome)}">Descer</button>
+            <button class="btn peq" data-acao="categoria-renomear" data-id="${esc(c.id)}" aria-label="Renomear ${esc(c.nome)}">Renomear</button>
+          </div>
+        </div>`).join('')}
+    </section>`;
+}
+
+function formCategoria(id) {
+  const cs = estado.admin.categorias || [];
+  const c = id ? cs.find((x) => x.id === id) : null;
+  const ultima = cs.length ? cs[cs.length - 1].nome : '';
+  estado.folhaOk = null;
+  abrirFolha(`
+    <form data-form="categoria" data-id="${c ? esc(c.id) : ''}" style="display:flex;flex-direction:column;gap:12px" novalidate>
+      <h2 id="folha-titulo">${c ? 'Renomear ' + esc(c.nome) : 'Nova categoria'}</h2>
+      <label class="campo">Nome da categoria <input name="nome" autocomplete="off" maxlength="40" value="${c ? esc(c.nome) : ''}" placeholder="Ex.: Sabonetes…"></label>
+      ${c ? `<p class="sutil" style="margin:0">O nome muda em todo o app. Os ${c.qtd_produtos} produto(s) continuam nesta categoria.</p>`
+          : `<p class="sutil" style="margin:0">Vai aparecer na tela de venda${ultima ? ', depois de ' + esc(ultima) : ''}. Dá para mudar a ordem depois.</p>
+             <p class="alerta info">Depois de criar, cadastre os produtos dela em <b>Produtos → + Novo produto</b>.</p>`}
+      <p class="erro-form" role="alert" hidden></p>
+      <button class="btn prim grande w100" type="submit">${c ? 'Salvar nome' : 'Criar categoria'}</button>
+      <button class="btn w100" type="button" data-acao="fechar-folha">Voltar</button>
+    </form>`);
+}
+
+async function enviarFormCategoria(form) {
+  const erro = form.querySelector('.erro-form');
+  const nome = form.nome.value.trim().replace(/\s+/g, ' ');
+  const id = form.dataset.id || null;
+  form.nome.removeAttribute('aria-invalid');
+  let msg = '';
+  if (!nome) msg = 'Informe o nome da categoria.';
+  else {
+    const igual = (estado.admin.categorias || []).find((x) => x.nome.toLowerCase() === nome.toLowerCase() && x.id !== id);
+    if (igual) msg = 'Já existe a categoria “' + igual.nome + '”.';
+  }
+  if (msg) {
+    erro.textContent = msg;
+    erro.hidden = false;
+    form.nome.setAttribute('aria-invalid', 'true');
+    form.nome.focus();
+    return;
+  }
+  const atual = id ? estado.admin.categorias.find((x) => x.id === id) : null;
+  const btn = form.querySelector('button[type=submit]');
+  const rotulo = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Salvando…';
+  try {
+    await apiAdmin('categoria_salvar', { categoria: { id, nome, ativo: atual ? atual.ativo : true } });
+    toast(atual ? 'Categoria renomeada para ' + nome + '.' : 'Categoria ' + nome + ' criada.', 'ok');
+    estado.ultimoCatalogo = 0;
+    estado.admin.produtos = null;
+    fecharFolha();
+    await carregarAbaAdmin(true);
+  } catch (e) {
+    if (e.codigo === 'sessao') return;
+    erro.textContent = e.message;
+    erro.hidden = false;
+    btn.disabled = false;
+    btn.textContent = rotulo;
+  }
+}
+
+async function salvarCategoria(c, ativo) {
+  try {
+    await apiAdmin('categoria_salvar', { categoria: { id: c.id, nome: c.nome, ativo } });
+    toast(c.nome + (ativo ? ' voltou para a venda.' : ' saiu da venda.'), 'ok');
+    estado.ultimoCatalogo = 0;
+    estado.admin.produtos = null;
+    await carregarAbaAdmin(true);
+  } catch (e) {
+    if (e.codigo !== 'sessao') toast(e.message, 'erro');
+  }
+}
+
+function alternarCategoria(id) {
+  const c = estado.admin.categorias.find((x) => x.id === id);
+  if (c.ativo && c.qtd_produtos > 0) {
+    confirmar({
+      titulo: 'Tirar ' + c.nome + ' da venda?',
+      texto: 'Os ' + c.qtd_produtos + ' produto(s) desta categoria deixam de aparecer na tela de venda. Eles continuam cadastrados e dá para voltar depois.',
+      botao: 'Tirar da venda',
+      onOk: () => salvarCategoria(c, false)
+    });
+  } else {
+    salvarCategoria(c, !c.ativo);
+  }
+}
+
+async function moverCategoria(id, dir) {
+  const cs = estado.admin.categorias.slice();
+  const i = cs.findIndex((x) => x.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= cs.length) return;
+  [cs[i], cs[j]] = [cs[j], cs[i]];
+  estado.admin.categorias = cs;
+  renderCategorias();
+  try {
+    await apiAdmin('categorias_ordenar', { ids: cs.map((x) => x.id) });
+    estado.ultimoCatalogo = 0;
+    estado.admin.produtos = null;
+    await carregarAbaAdmin(true);
+  } catch (e) {
+    if (e.codigo !== 'sessao') toast(e.message, 'erro');
+  }
 }
 
 function atualizarLinhaProduto(id) {
@@ -1730,7 +1869,7 @@ const ACOES = {
     try { await api('logout', {}, { sessao: estado.sessao && estado.sessao.sessao }); } catch (e) { /* ignora */ }
     estado.sessao = null;
     gravarSessao(null);
-    estado.admin = { produtos: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null, sujos: {} };
+    estado.admin = { produtos: null, categorias: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null, sujos: {} };
     if (!LS.get('aparelho', null)) mostrar('config');
     else if (!estado.operador) mostrar('turno');
     else mostrar('venda');
@@ -1747,6 +1886,10 @@ const ACOES = {
   },
   'salvar-fechamento': () => salvarFechamento(),
   'produto-novo': () => formProduto(null),
+  'categoria-nova': () => formCategoria(null),
+  'categoria-renomear': (el) => formCategoria(el.dataset.id),
+  'categoria-ativo': (el) => alternarCategoria(el.dataset.id),
+  'categoria-mover': (el) => moverCategoria(el.dataset.id, Number(el.dataset.dir)),
   'produto-editar': (el) => formProduto(el.dataset.id),
   'produto-ativo': (el) => alternarAtivo(el.dataset.id, el),
   'preco-salvar': (el) => salvarPreco(el.dataset.id, el),
@@ -1798,6 +1941,7 @@ document.addEventListener('submit', (e) => {
     comecarTurno(nome);
   } else if (tipo === 'cancelar') enviarCancelamento(form);
   else if (tipo === 'produto') enviarFormProduto(form);
+  else if (tipo === 'categoria') enviarFormCategoria(form);
   else if (tipo === 'admin-novo') criarAdmin(form);
   else if (tipo === 'trocar-senha') trocarSenha(form);
   else if (tipo === 'redefinir') redefinirSenha(form);

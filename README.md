@@ -58,6 +58,17 @@ Versão: Nova versão → Implantar**. A URL continua a mesma. Sem isso, a URL c
 
 Para trocar um celular perdido: na área de administrador, aba **Aparelhos**, toque em **Revogar**.
 
+## Categorias e produtos
+
+Na área de administrador:
+
+- **Categorias → + Nova categoria** cria uma categoria (ex.: Kits, Sabonetes). "Subir/Descer" muda a ordem na tela de venda,
+  "Renomear" muda o nome e a chave "Aparece na venda / Fora da venda" esconde a categoria e todos os produtos dela.
+  Categorias não são apagadas, para não perder o histórico.
+- **Produtos → + Novo produto** cadastra um produto em qualquer categoria. O preço muda na própria linha.
+
+Os celulares recebem as mudanças em até 10 minutos, ou na hora ao tocar em "Enviar agora" / reabrir o app.
+
 ## Publicando mudanças no app
 
 Sempre que mudar `index.html`, `app.js`, `styles.css` ou `config.js`, aumente `VERSAO` em `sw.js`.

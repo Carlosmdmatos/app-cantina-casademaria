@@ -109,6 +109,33 @@ function venda(over) {
   const itensSal = planilha.itens_venda.slice(1).filter((l) => l[1] === 'p001');
   confere('itens antigos continuam com 600', itensSal.every((l) => l[5] === 600), itensSal.map((l) => l[5]));
 
+  console.log('Categorias');
+  r = await chamar('categorias_listar', {}, adm);
+  confere('3 categorias iniciais', r.ok && r.dados.categorias.map((c) => c.id).join() === 'comida,bebida,doce', r);
+  confere('contagem de produtos por categoria', r.dados.categorias.find((c) => c.id === 'bebida').qtd_produtos === 5, r.dados.categorias);
+  r = await chamar('categoria_salvar', { categoria: { nome: 'Kits' } }, adm);
+  confere('cria "Kits"', r.ok && r.dados.categoria.id === 'kits', r);
+  r = await chamar('categoria_salvar', { categoria: { nome: ' kits ' } }, adm);
+  confere('não deixa repetir o nome', !r.ok && /Já existe/.test(r.erro), r);
+  r = await chamar('categoria_salvar', { categoria: { nome: 'Sabonetes' } }, adm);
+  confere('cria "Sabonetes"', r.ok && r.dados.categoria.id === 'sabonetes', r);
+  r = await chamar('produto_salvar', { produto: { nome: 'Kit lanche', categoria: 'kits', preco_centavos: 1200, ativo: true } }, adm);
+  confere('produto na categoria nova', r.ok && r.dados.produto.categoria === 'kits', r);
+  const kit = r.dados.produto;
+  r = await chamar('produto_salvar', { produto: { nome: 'X', categoria: 'nao_existe', preco_centavos: 100 } }, adm);
+  confere('recusa categoria inexistente', !r.ok, r);
+  r = await chamar('catalogo', {}, t1);
+  confere('catálogo traz as 5 categorias', r.dados.categorias.length === 5, r.dados.categorias);
+  confere('catálogo traz o produto novo', r.dados.produtos.some((p) => p.id === kit.id));
+  await chamar('categoria_salvar', { categoria: { id: 'kits', nome: 'Kits', ativo: false } }, adm);
+  r = await chamar('catalogo', {}, t1);
+  confere('categoria fora da venda some do catálogo', !r.dados.categorias.some((c) => c.id === 'kits'), r.dados.categorias);
+  confere('...e leva os produtos dela junto', !r.dados.produtos.some((p) => p.id === kit.id));
+  await chamar('categoria_salvar', { categoria: { id: 'kits', nome: 'Kits e cestas', ativo: true } }, adm);
+  await chamar('categorias_ordenar', { ids: ['sabonetes', 'comida', 'bebida', 'doce', 'kits'] }, adm);
+  r = await chamar('catalogo', {}, t1);
+  confere('renomear e reordenar', r.dados.categorias[0].id === 'sabonetes' && r.dados.categorias[4].nome === 'Kits e cestas', r.dados.categorias);
+
   console.log('Fechamento');
   r = await chamar('fechamento_salvar', {
     data: hojeSP(),
