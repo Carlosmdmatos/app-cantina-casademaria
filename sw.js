@@ -1,6 +1,6 @@
 // Service worker: guarda os arquivos do app para funcionar sem internet.
 // IMPORTANTE: a cada publicação de uma mudança no app, aumente VERSAO.
-const VERSAO = 'cantina-v3';
+const VERSAO = 'cantina-v4';
 const ARQUIVOS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ARQUIVOS = [
   './app.js',
   './config.js',
   './manifest.webmanifest',
+  './icones/logo.png',
   './icones/icone-192.png',
   './icones/icone-512.png'
 ];

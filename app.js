@@ -420,14 +420,10 @@ function mostrar(tela) {
   atualizarAviso();
 }
 
-// Logo simplificada da Casa de Maria (círculo turquesa, triângulo, cruz e águas).
+// Logo do Centro Espiritualista Casa de Maria (imagem oficial recortada, fundo transparente).
+// Decorativa: o nome já aparece em texto ao lado.
 function logo(tam) {
-  return `<svg class="logo" width="${tam}" height="${tam}" viewBox="0 0 40 40" aria-hidden="true">
-    <circle cx="20" cy="20" r="20" fill="#04A09B"/>
-    <path d="M20 8 L31.5 29 H8.5 Z" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"/>
-    <path d="M20 14.5v10M16.5 18h7" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>
-    <path d="M14 33c2-1.2 4 1.2 6 0s4-1.2 6 0" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>
-  </svg>`;
+  return `<img class="logo" src="icones/logo.png" width="${tam}" height="${tam}" alt="">`;
 }
 
 const NOME_PONTO = { P1: 'Membros', P2: 'Público' };
