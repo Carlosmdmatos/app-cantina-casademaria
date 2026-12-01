@@ -35,8 +35,9 @@
   color-scheme: light;
 }
 
+/* Tema escuro: segue o celular, a menos que a pessoa escolha no botão de tema (data-tema no <html>). */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-tema="claro"]) {
     --bg: #0E1717;
     --sf: #162323;
     --sf2: #1D3434;
@@ -66,6 +67,36 @@
     color-scheme: dark;
   }
 }
+:root[data-tema="escuro"] {
+    --bg: #0E1717;
+    --sf: #162323;
+    --sf2: #1D3434;
+    --tx: #E6F2F1;
+    --tx2: #A9C0BF;
+    --borda: #2F4848;
+    --marca: #2BB8B2;
+    --prim: #3CC9C2;
+    --prim-forte: #6FDCD6;
+    --primtx: #04201F;
+    --perigo: #FF8A80;
+    --perigotx: #2A0906;
+    --perigocl: #3A1714;
+    --ok: #6EE79A;
+    --okcl: #12301E;
+    --aviso: #FCC65A;
+    --avisocl: #33270C;
+    --ficha: #FBA94C;
+    --fichatx: #2B1600;
+    --fichacl: #33220F;
+    --resg: #C4B0FF;
+    --resgtx: #1A0F33;
+    --resgcl: #271E40;
+    --sombra: rgba(0, 0, 0, .4);
+    --veu: rgba(0, 0, 0, .7);
+    --foco: #8AB4FF;
+    color-scheme: dark;
+  }
+:root[data-tema="claro"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -167,6 +198,19 @@ input[aria-invalid="true"] { border-color: var(--perigo) !important; }
   background: var(--sf); border-bottom: 1px solid var(--borda);
 }
 .cab .btn, .topo .btn { padding: 0 10px; font-size: 15px; }
+.btn-tema { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.btn-tema svg { flex: none; }
+/* Celular: o botão de tema vira só ícone (48 px, com rótulo para leitor de tela) para o nome do ponto caber. */
+@media (max-width: 430px) {
+  .cab { gap: 6px; padding-left: 8px; padding-right: 8px; }
+  .cab .btn { padding: 0 9px; }
+  .btn-tema { min-width: 48px; padding: 0 !important; }
+  .btn-tema span { display: none; }
+}
+@media (max-width: 379px) {
+  .cab .logo { display: none; }
+  .qtd-txt { display: none; }
+}
 .quem { flex: 1; min-width: 0; }
 .quem b { display: block; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quem span { display: block; font-size: 14px; color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

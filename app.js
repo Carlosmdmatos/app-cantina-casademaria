@@ -477,11 +477,39 @@ function faixaSync(solto) {
   return `<div class="aviso-sync" role="status" ${solto ? 'data-solto="1"' : ''}></div>`;
 }
 
+/* ---------- Tema claro/escuro ---------- */
+// Sem escolha salva, o app segue o tema do celular. O botão grava a escolha neste aparelho.
+
+function temaAtual() {
+  const t = document.documentElement.dataset.tema;
+  if (t) return t;
+  return window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'escuro' : 'claro';
+}
+
+function aplicarTema(t) {
+  if (t === 'claro' || t === 'escuro') document.documentElement.dataset.tema = t;
+  else delete document.documentElement.dataset.tema;
+  const cor = temaAtual() === 'escuro' ? '#162323' : '#FFFFFF';
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', cor));
+  document.querySelectorAll('[data-acao="tema"]').forEach((b) => { b.outerHTML = botaoTema(); });
+}
+
+const ICONE_SOL = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>';
+const ICONE_LUA = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>';
+
+// Mostra o tema atual; tocar troca para o outro.
+function botaoTema() {
+  const escuro = temaAtual() === 'escuro';
+  return `<button class="btn btn-tema" data-acao="tema" aria-label="Tema ${escuro ? 'escuro' : 'claro'}. Toque para mudar para o tema ${escuro ? 'claro' : 'escuro'}">
+    ${escuro ? ICONE_LUA : ICONE_SOL}<span>${escuro ? 'Escuro' : 'Claro'}</span></button>`;
+}
+
 function topoAtendente() {
   return `
     <header class="cab">
       ${logo(40)}
       <div class="quem"><b>${esc(estado.ponto)} · ${NOME_PONTO[estado.ponto] || ''}</b><span>${esc(estado.operador)} · ${esc(rotuloAparelho())}</span></div>
+      ${botaoTema()}
       <button class="btn" data-acao="historico">Histórico</button>
       <button class="btn" data-acao="menu">Menu</button>
     </header>`;
@@ -731,7 +759,7 @@ function renderVenda() {
             <span class="nome">${esc(p.nome)}</span><span class="preco">${reais(p.preco_centavos)}</span>
           </button>
           <div class="lado" hidden>
-            <span class="qtd"><b data-qtd="${esc(p.id)}"></b> no pedido</span>
+            <span class="qtd"><b data-qtd="${esc(p.id)}"></b><span class="qtd-txt"> no pedido</span></span>
             <button class="menos" data-acao="remover" data-id="${esc(p.id)}" aria-label="Tirar 1 ${esc(p.nome)}">−</button>
           </div>
         </div>`).join('')}
@@ -1169,6 +1197,7 @@ function renderAdmin() {
     <header class="cab">
       ${logo(40)}
       <div class="quem"><b>Administração</b><span>${esc(estado.sessao.usuario)}</span></div>
+      ${botaoTema()}
       ${ap ? '<button class="btn" data-acao="ir-venda">Vendas</button>' : ''}
       <button class="btn" data-acao="logout">Sair</button>
     </header>
@@ -1991,6 +2020,11 @@ const ACOES = {
   'menu-turno': () => { fecharFolha(); mostrar('turno'); },
   'menu-admin': () => { fecharFolha(); ACOES['abrir-admin'](); },
   'fechar-folha': () => fecharFolha(),
+  tema: () => {
+    const novo = temaAtual() === 'escuro' ? 'claro' : 'escuro';
+    try { LS.set('tema', novo); } catch (e) { /* vale só até fechar o app */ }
+    aplicarTema(novo);
+  },
   'folha-ok': () => { const f = estado.folhaOk; fecharFolha(); if (f) f(); },
   'toast-acao': () => {
     const f = estado.toastAcao;
@@ -2186,7 +2220,15 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) sinc
  * Início
  * ========================================================================= */
 
+// Seguindo o celular (sem escolha salva): se o tema do celular mudar, o botão acompanha.
+if (window.matchMedia) {
+  const mq = matchMedia('(prefers-color-scheme: dark)');
+  const seguir = () => { if (!LS.get('tema', null)) aplicarTema(null); };
+  if (mq.addEventListener) mq.addEventListener('change', seguir); else if (mq.addListener) mq.addListener(seguir);
+}
+
 function iniciar() {
+  aplicarTema(LS.get('tema', null));
   // No computador (localhost) o cache offline só liga com ?sw=1, para as mudanças aparecerem na hora.
   const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   if ('serviceWorker' in navigator && (!local || /[?&]sw=1/.test(location.search))) {

@@ -11,6 +11,10 @@
   <link rel="icon" href="icones/icone-192.png">
   <link rel="apple-touch-icon" href="icones/icone-192.png">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    // Aplica o tema escolhido no botão antes de desenhar a tela (evita piscar no tema errado).
+    try { var t = JSON.parse(localStorage.getItem('tema') || 'null'); if (t === 'claro' || t === 'escuro') document.documentElement.dataset.tema = t; } catch (e) {}
+  </script>
 </head>
 <body>
   <!-- Cada tela é uma seção; o app.js mostra uma por vez e preenche o conteúdo. -->
