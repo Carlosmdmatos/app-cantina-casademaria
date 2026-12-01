@@ -7,7 +7,8 @@
 const FORMAS = { dinheiro: 'Dinheiro', debito: 'Débito', credito: 'Crédito', pix: 'Pix', a_pagar: 'A pagar', ja_pago: 'Já pago' };
 const FORMAS_PAGAS = ['dinheiro', 'debito', 'credito', 'pix'];
 const MODOS = { normal: 'Venda', ficha_venda: 'Vender ficha', ficha_resgate: 'Resgatar ficha' };
-const CATEGORIAS = [['bebida', 'Bebidas'], ['comida', 'Comidas'], ['doce', 'Doces']];
+// Ordem em que as categorias aparecem nas telas (comidas primeiro: o salgado é o mais vendido).
+const CATEGORIAS = [['comida', 'Comidas'], ['bebida', 'Bebidas'], ['doce', 'Doces']];
 const INTERVALO_SYNC = 30 * 1000;
 const INTERVALO_STATUS = 60 * 1000;
 const INTERVALO_CATALOGO = 10 * 60 * 1000;
@@ -66,7 +67,9 @@ const estado = {
   ultimoStatus: 0,
   ultimoCatalogo: 0,
   abaAdmin: 'resumo',
-  admin: { produtos: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null }
+  toastAcao: null,
+  folhaOk: null,
+  admin: { produtos: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null, sujos: {} }
 };
 
 /* =========================================================================
@@ -135,11 +138,6 @@ function minutosDesde(iso) {
   return Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
 }
 
-function dataBR(aaaammdd) {
-  const [a, m, d] = String(aaaammdd).split('-');
-  return d + '/' + m + '/' + a;
-}
-
 function uuid() {
   if (crypto.randomUUID) return crypto.randomUUID();
   const b = crypto.getRandomValues(new Uint8Array(16));
@@ -149,14 +147,17 @@ function uuid() {
   return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
 }
 
+// Aviso rápido no rodapé. `acao` opcional: { rotulo, fn } vira um botão (ex.: Desfazer).
 let toastTimer = null;
-function toast(msg, tipo) {
+function toast(msg, tipo, acao) {
   const el = $('#toast');
-  el.textContent = msg;
+  el.innerHTML = `<span>${esc(msg)}</span>` +
+    (acao ? `<button class="link" data-acao="toast-acao">${esc(acao.rotulo)}</button>` : '');
+  estado.toastAcao = acao ? acao.fn : null;
   el.className = 'toast ' + (tipo || '');
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, tipo === 'erro' ? 6000 : 3000);
+  toastTimer = setTimeout(() => { el.hidden = true; estado.toastAcao = null; }, (acao || tipo === 'erro') ? 6000 : 3500);
 }
 
 function formasPermitidas(tipo, ponto) {
@@ -355,35 +356,46 @@ function atualizarAviso() {
   const fila = LS.get('fila_vendas', []);
   const canc = LS.get('fila_cancelamentos', []);
   const rejeitadas = fila.filter((v) => v.erro).length;
-  let texto, classe;
+  let texto, classe, botao = '';
   if (estado.erroSync) {
-    texto = '⚠ ' + estado.erroSync;
+    texto = estado.erroSync;
     classe = 'erro';
+    botao = 'Tentar de novo';
   } else if (rejeitadas) {
-    texto = '⚠ ' + rejeitadas + (rejeitadas === 1 ? ' venda recusada' : ' vendas recusadas') + ' pelo servidor';
+    texto = rejeitadas + (rejeitadas === 1 ? ' venda recusada' : ' vendas recusadas') + ' pelo servidor. Veja no Histórico.';
     classe = 'erro';
   } else if (fila.length) {
     texto = fila.length + (fila.length === 1 ? ' venda aguardando internet' : ' vendas aguardando internet');
     classe = 'pendente';
+    botao = 'Enviar agora';
   } else if (canc.length) {
     texto = canc.length + (canc.length === 1 ? ' cancelamento aguardando internet' : ' cancelamentos aguardando internet');
     classe = 'pendente';
+    botao = 'Enviar agora';
   } else if (estado.semConexao) {
     texto = 'Sem internet · nada pendente';
     classe = 'ok';
   } else {
-    texto = 'Tudo sincronizado';
+    texto = 'Tudo enviado para a planilha';
     classe = 'ok';
   }
-  if (estado.sincronizando) texto += ' ⟳';
+  if (estado.sincronizando) { texto += ' · enviando…'; botao = ''; }
   document.querySelectorAll('.aviso-sync').forEach((el) => {
-    el.textContent = texto;
-    el.className = 'aviso-sync ' + classe;
+    el.className = 'aviso-sync ' + classe + (el.dataset.solto ? ' solto' : '');
+    el.innerHTML = `<span>${esc(texto)}</span>` +
+      (botao ? `<button class="link" data-acao="sincronizar">${botao}</button>` : '');
   });
+  const sc = $('#sync-confirmado');
+  if (sc && estado.ultimaVenda) {
+    const pendente = fila.some((v) => v.id === estado.ultimaVenda.id);
+    sc.textContent = pendente
+      ? (estado.sincronizando ? 'Salva no aparelho · enviando para a planilha…' : 'Salva no aparelho · será enviada quando houver internet')
+      : 'Enviada para a planilha';
+  }
 }
 
 /* =========================================================================
- * Navegação
+ * Peças comuns de tela
  * ========================================================================= */
 
 const RENDER = {
@@ -408,58 +420,127 @@ function mostrar(tela) {
   atualizarAviso();
 }
 
+// Logo simplificada da Casa de Maria (círculo turquesa, triângulo, cruz e águas).
+function logo(tam) {
+  return `<svg class="logo" width="${tam}" height="${tam}" viewBox="0 0 40 40" aria-hidden="true">
+    <circle cx="20" cy="20" r="20" fill="#04A09B"/>
+    <path d="M20 8 L31.5 29 H8.5 Z" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"/>
+    <path d="M20 14.5v10M16.5 18h7" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>
+    <path d="M14 33c2-1.2 4 1.2 6 0s4-1.2 6 0" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>
+  </svg>`;
+}
+
+const NOME_PONTO = { P1: 'Membros', P2: 'Público' };
+
+function faixaSync(solto) {
+  return `<div class="aviso-sync" role="status" ${solto ? 'data-solto="1"' : ''}></div>`;
+}
+
 function topoAtendente() {
   const ap = LS.get('aparelho', {});
   return `
-    <header class="topo">
-      <span class="selo-ponto">${esc(ap.ponto)}</span>
-      <button class="operador" data-acao="trocar-operador" title="Trocar atendente">${esc(estado.operador)} ✎</button>
-      <button class="aviso-sync" data-acao="sincronizar"></button>
-      <button class="secundario pequeno" data-acao="historico">Histórico</button>
-      <button class="discreto" data-acao="abrir-admin" aria-label="Administração">⚙</button>
+    <header class="cab">
+      ${logo(40)}
+      <div class="quem"><b>${esc(ap.ponto)} · ${NOME_PONTO[ap.ponto] || ''}</b><span>Atendente: ${esc(estado.operador)}</span></div>
+      <button class="btn" data-acao="historico">Histórico</button>
+      <button class="btn" data-acao="menu">Menu</button>
     </header>`;
 }
 
+/* ---------- Folha (dialog que sobe de baixo) ---------- */
+
+function abrirFolha(html) {
+  $('#folha-conteudo').innerHTML = html;
+  const d = $('#folha');
+  if (!d.open) d.showModal();
+  const foco = d.querySelector('[autofocus]') || d.querySelector('input, textarea, button');
+  if (foco) foco.focus();
+}
+
+function fecharFolha() {
+  const d = $('#folha');
+  if (d.open) d.close();
+  estado.folhaOk = null;
+}
+
+// Confirmação para ações que não têm volta (revogar, desativar, sair sem salvar…).
+function confirmar(opcoes) {
+  estado.folhaOk = opcoes.onOk;
+  abrirFolha(`
+    <h2 id="folha-titulo">${esc(opcoes.titulo)}</h2>
+    ${opcoes.texto ? `<p style="margin:0">${opcoes.texto}</p>` : ''}
+    <button class="btn ${opcoes.perigo === false ? 'prim' : 'perigo'} grande w100" data-acao="folha-ok">${esc(opcoes.botao)}</button>
+    <button class="btn w100" data-acao="fechar-folha" autofocus>${esc(opcoes.voltar || 'Voltar')}</button>`);
+}
+
+function avisoGrave(titulo, texto) {
+  estado.folhaOk = null;
+  abrirFolha(`
+    <h2 id="folha-titulo">${esc(titulo)}</h2>
+    <p class="alerta erro">${esc(texto)}</p>
+    <button class="btn prim grande w100" data-acao="fechar-folha">Entendi</button>`);
+}
+
 /* =========================================================================
- * Tela 0: configurar aparelho
+ * Tela 0: configurar aparelho, login e autorização
  * ========================================================================= */
 
 function renderConfig() {
   $('#tela-config').innerHTML = `
-    <div class="caixa-central">
-      <h1>Cantina</h1>
-      <p>Este aparelho ainda não está autorizado para registrar vendas.</p>
-      <button class="primario grande" data-acao="configurar-aparelho">Configurar aparelho</button>
-      <button class="secundario" data-acao="abrir-admin">Entrar como administrador</button>
+    <div class="centro">
+      <div class="marca-grande">
+        ${logo(112)}
+        <h1>Cantina Casa de Maria</h1>
+        <p class="sutil" style="font-size:17px">Este aparelho ainda não pode registrar vendas. Peça a um administrador para autorizar.</p>
+      </div>
+      <button class="btn prim grande w100" data-acao="configurar-aparelho">Configurar este aparelho</button>
+      <button class="btn w100" data-acao="abrir-admin">Entrar como administrador</button>
     </div>`;
 }
 
 function renderLogin() {
-  const titulo = estado.aposLogin === 'configurar' ? 'Configurar aparelho' : 'Administração';
+  const titulo = estado.aposLogin === 'configurar' ? 'Configurar aparelho' : 'Login de administrador';
   const ap = LS.get('aparelho', null);
   $('#tela-login').innerHTML = `
-    <form class="caixa-central" data-form="login">
-      <h1>${titulo}</h1>
-      <p>Login de administrador</p>
-      <label>Usuário <input name="usuario" autocomplete="username" autocapitalize="none" required></label>
-      <label>Senha <input name="senha" type="password" autocomplete="current-password" required></label>
-      <button class="primario grande" type="submit">Entrar</button>
-      <button class="secundario" type="button" data-acao="${ap ? 'ir-venda' : 'ir-config'}">Voltar</button>
+    <form class="centro" data-form="login" novalidate>
+      <div class="marca-grande">${logo(72)}<h1>${titulo}</h1>
+        ${estado.aposLogin === 'configurar' ? '<p class="sutil">Entre com um usuário de administrador.</p>' : ''}</div>
+      <label class="campo">Usuário <input name="usuario" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label class="campo">Senha <input name="senha" type="password" autocomplete="current-password" required></label>
+      <p class="erro-form" id="erro-login" role="alert" hidden></p>
+      <button class="btn prim grande w100" type="submit">Entrar</button>
+      <button class="btn w100" type="button" data-acao="${ap ? 'ir-venda' : 'ir-config'}">Voltar</button>
     </form>`;
-  setTimeout(() => { const i = $('#tela-login input'); if (i) i.focus(); }, 50);
 }
 
 async function enviarLogin(form) {
   const btn = form.querySelector('button[type=submit]');
+  const erro = $('#erro-login');
+  const usuario = form.usuario.value.trim();
+  const senha = form.senha.value;
+  form.usuario.removeAttribute('aria-invalid');
+  form.senha.removeAttribute('aria-invalid');
+  if (!usuario || !senha) {
+    erro.textContent = 'Preencha o usuário e a senha.';
+    erro.hidden = false;
+    (usuario ? form.senha : form.usuario).setAttribute('aria-invalid', 'true');
+    (usuario ? form.senha : form.usuario).focus();
+    return;
+  }
   btn.disabled = true;
+  btn.textContent = 'Entrando…';
   try {
-    const r = await api('login', { usuario: form.usuario.value.trim(), senha: form.senha.value });
+    const r = await api('login', { usuario, senha });
     estado.sessao = { sessao: r.sessao, usuario: r.usuario };
     gravarSessao(estado.sessao);
     mostrar(estado.aposLogin === 'configurar' ? 'autorizar' : 'admin');
   } catch (e) {
-    toast(e.message, 'erro');
+    erro.textContent = e.rede ? e.message + ' Confira a internet e tente de novo.' : e.message;
+    erro.hidden = false;
+    form.senha.setAttribute('aria-invalid', 'true');
+    form.senha.select();
     btn.disabled = false;
+    btn.textContent = 'Entrar';
   }
 }
 
@@ -468,36 +549,52 @@ function renderAutorizar() {
   const fila = LS.get('fila_vendas', []);
   const p = estado.pontoEscolhido;
   $('#tela-autorizar').innerHTML = `
-    <form class="caixa-central" data-form="autorizar">
-      <h1>Autorizar este aparelho</h1>
-      ${ap ? `<p class="alerta">Este aparelho já está autorizado como <b>${esc(ap.nome)} (${esc(ap.ponto)})</b>.
-        Autorizar de novo substitui essa configuração.</p>` : ''}
-      ${fila.length ? `<p class="alerta erro">Há ${fila.length} venda(s) não enviadas. Sincronize antes de reautorizar.</p>` : ''}
-      <label>Nome do aparelho <input name="nome" required placeholder="Ex.: Celular P1" value="${p ? 'Celular ' + p : ''}"></label>
-      <p>Ponto de venda (fica fixo neste aparelho)</p>
-      <div class="linha-botoes">
-        <button type="button" class="opcao ${p === 'P1' ? 'sel' : ''}" data-acao="escolher-ponto" data-ponto="P1">P1<small>Membros</small></button>
-        <button type="button" class="opcao ${p === 'P2' ? 'sel' : ''}" data-acao="escolher-ponto" data-ponto="P2">P2<small>Público</small></button>
-      </div>
-      <button class="primario grande" type="submit" ${p && !fila.length ? '' : 'disabled'}>Autorizar</button>
-      <button class="secundario" type="button" data-acao="${estado.sessao ? 'ir-admin' : 'ir-config'}">Voltar</button>
-    </form>`;
+    <header class="topo">
+      <button class="btn" data-acao="${estado.sessao && estado.aposLogin === 'admin' ? 'ir-admin' : (ap ? 'ir-admin' : 'ir-config')}">← Voltar</button>
+      <h1>Autorizar aparelho</h1>
+    </header>
+    <form class="corpo" data-form="autorizar" id="form-autorizar" novalidate>
+      ${ap ? `<p class="alerta av">Este aparelho já está autorizado como <b>${esc(ap.nome)} (${esc(ap.ponto)})</b>. Autorizar de novo substitui essa configuração.</p>` : ''}
+      ${fila.length ? `<p class="alerta erro">Há ${fila.length} venda(s) não enviadas neste aparelho. Conecte à internet e envie antes de autorizar de novo.</p>` : ''}
+      <fieldset class="opcoes">
+        <legend class="campo">Em qual ponto este aparelho vai ficar?</legend>
+        <label class="ponto-op"><input type="radio" name="ponto" value="P1" ${p === 'P1' ? 'checked' : ''}><span><b>P1</b><br><span class="sutil">Membros da comunidade</span></span></label>
+        <label class="ponto-op"><input type="radio" name="ponto" value="P2" ${p === 'P2' ? 'checked' : ''}><span><b>P2</b><br><span class="sutil">Público de fora</span></span></label>
+      </fieldset>
+      <label class="campo">Nome do aparelho <input name="nome" autocomplete="off" placeholder="Ex.: Celular P1…" value="${p ? 'Celular ' + p : ''}"></label>
+      <p class="sutil" style="margin:0">O ponto fica fixo neste aparelho. Para mudar depois, autorize de novo.</p>
+      <p class="erro-form" id="erro-autorizar" role="alert" hidden></p>
+    </form>
+    <div class="rodape"><button class="btn prim grande w100" type="submit" form="form-autorizar" ${p && !fila.length ? '' : 'disabled'}>Autorizar este aparelho</button></div>`;
 }
 
 async function enviarAutorizar(form) {
-  const btn = form.querySelector('button[type=submit]');
+  const btn = $('#tela-autorizar .rodape button');
+  const erro = $('#erro-autorizar');
+  const nome = form.nome.value.trim();
+  if (!nome) {
+    erro.textContent = 'Dê um nome ao aparelho, por exemplo “Celular P1”.';
+    erro.hidden = false;
+    form.nome.setAttribute('aria-invalid', 'true');
+    form.nome.focus();
+    return;
+  }
   btn.disabled = true;
+  btn.textContent = 'Autorizando…';
   try {
-    const r = await apiAdmin('aparelho_autorizar', { nome: form.nome.value.trim(), ponto: estado.pontoEscolhido });
+    const r = await apiAdmin('aparelho_autorizar', { nome, ponto: estado.pontoEscolhido });
     LS.set('aparelho', { id: r.aparelho_id, nome: r.nome, ponto: r.ponto, token: r.token });
     estado.pontoEscolhido = null;
     estado.admin.aparelhos = null;
     toast('Aparelho autorizado: ' + r.nome + ' (' + r.ponto + ')', 'ok');
-    try { await atualizarCatalogo(); } catch (e) { toast('Autorizado, mas o catálogo não carregou: ' + e.message, 'erro'); }
+    try { await atualizarCatalogo(); } catch (e) { toast('Autorizado, mas o cardápio não carregou: ' + e.message, 'erro'); }
     mostrar('turno');
   } catch (e) {
-    toast(e.message, 'erro');
+    if (e.codigo === 'sessao') return;
+    erro.textContent = e.message;
+    erro.hidden = false;
     btn.disabled = false;
+    btn.textContent = 'Autorizar este aparelho';
   }
 }
 
@@ -507,58 +604,86 @@ async function enviarAutorizar(form) {
 
 function renderTurno() {
   const ap = LS.get('aparelho', {});
+  const recentes = LS.get('operadores_recentes', []);
   $('#tela-turno').innerHTML = `
-    <form class="caixa-central" data-form="turno">
-      <div class="selo-ponto grande">${esc(ap.ponto)}</div>
-      <p class="sutil">${esc(ap.nome)}</p>
-      <h1>Início do turno</h1>
-      <label>Seu nome <input name="nome" required autocomplete="off" value="${esc(LS.get('operador', ''))}"></label>
-      <button class="primario grande" type="submit">Começar</button>
-      <button class="aviso-sync" type="button" data-acao="sincronizar"></button>
+    <form class="centro" data-form="turno" novalidate>
+      <div class="marca-grande">
+        ${logo(72)}
+        <span class="selo-ponto">${esc(ap.ponto)} · ${NOME_PONTO[ap.ponto] || ''}</span>
+        <h1>Quem está atendendo?</h1>
+      </div>
+      <label class="campo">Seu nome <input name="nome" autocomplete="off" autocapitalize="words" value="${esc(LS.get('operador', ''))}"></label>
+      <p class="erro-campo" id="erro-turno" role="alert" hidden>Digite seu nome para começar.</p>
+      ${recentes.length ? `<div class="chips"><span class="sutil" style="width:100%">Usados neste aparelho:</span>
+        ${recentes.map((n) => `<button type="button" class="btn" data-acao="operador-recente" data-nome="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
+      <button class="btn prim grande w100" type="submit">Começar a vender</button>
+      ${faixaSync(true)}
     </form>`;
+}
+
+function comecarTurno(nome) {
+  estado.operador = nome;
+  try {
+    LS.set('operador', nome);
+    const r = [nome].concat(LS.get('operadores_recentes', []).filter((n) => n.toLowerCase() !== nome.toLowerCase())).slice(0, 4);
+    LS.set('operadores_recentes', r);
+  } catch (err) { /* ignora */ }
+  mostrar('venda');
 }
 
 /* =========================================================================
  * Tela 2: venda
  * ========================================================================= */
 
+const TOTAL_ROTULO = { normal: 'Total do pedido', ficha_venda: 'Total das fichas', ficha_resgate: 'Valor das fichas' };
+const COBRAR = {
+  normal: ['Cobrar', 'prim'],
+  ficha_venda: ['Cobrar fichas', 'ficha'],
+  ficha_resgate: ['Registrar resgate', 'resg']
+};
+const FAIXA_MODO = {
+  ficha_venda: 'VENDENDO FICHA · depois do pagamento, entregue as fichas impressas',
+  ficha_resgate: 'RESGATANDO FICHA · recolha as fichas e entregue os produtos'
+};
+
 function renderVenda() {
   const prods = catalogo().produtos || [];
   const grupos = CATEGORIAS.map(([cat, titulo]) => {
     const itens = prods.filter((p) => p.categoria === cat);
     if (!itens.length) return '';
-    return `<h2 class="categoria">${titulo}</h2>
+    return `<h2 class="cat">${titulo}</h2>
       <div class="grade">${itens.map((p) => `
-        <button class="produto" data-acao="adicionar" data-id="${esc(p.id)}">
-          <span class="nome">${esc(p.nome)}</span>
-          <span class="preco">${reais(p.preco_centavos)}</span>
-          <span class="qtd" data-qtd="${esc(p.id)}" hidden></span>
-        </button>`).join('')}
+        <div class="prod" data-prod="${esc(p.id)}">
+          <button class="toque" data-acao="adicionar" data-id="${esc(p.id)}">
+            <span class="nome">${esc(p.nome)}</span><span class="preco">${reais(p.preco_centavos)}</span>
+          </button>
+          <div class="lado" hidden>
+            <span class="qtd"><b data-qtd="${esc(p.id)}"></b> no pedido</span>
+            <button class="menos" data-acao="remover" data-id="${esc(p.id)}" aria-label="Tirar 1 ${esc(p.nome)}">−</button>
+          </div>
+        </div>`).join('')}
       </div>`;
   }).join('');
-
-  const faixa = {
-    normal: '',
-    ficha_venda: '<div class="faixa faixa-ficha_venda">VENDENDO FICHA · entregar fichas impressas</div>',
-    ficha_resgate: '<div class="faixa faixa-ficha_resgate">RESGATANDO FICHA · recolher as fichas</div>'
-  }[estado.modo];
+  const [rotuloCobrar, classeCobrar] = COBRAR[estado.modo];
 
   $('#tela-venda').className = 'tela modo-' + estado.modo;
   $('#tela-venda').innerHTML = `
     ${topoAtendente()}
-    <nav class="modos">
-      ${Object.keys(MODOS).map((m) => `<button class="modo-${m} ${estado.modo === m ? 'sel' : ''}" data-acao="modo" data-modo="${m}">${MODOS[m]}</button>`).join('')}
+    ${faixaSync()}
+    <nav class="modos" aria-label="Tipo de lançamento">
+      ${Object.keys(MODOS).map((m) => `<button class="modo modo-${m} ${estado.modo === m ? 'sel' : ''}" aria-pressed="${estado.modo === m}" data-acao="modo" data-modo="${m}">${MODOS[m]}</button>`).join('')}
     </nav>
-    ${faixa}
+    ${FAIXA_MODO[estado.modo] ? `<div class="faixa-modo ${estado.modo}">${FAIXA_MODO[estado.modo]}</div>` : ''}
     <main class="produtos">
-      ${grupos || '<p class="vazio">Nenhum produto carregado. Conecte à internet e toque no aviso de sincronização.</p>'}
-      <button class="link" data-acao="historico">Histórico do dia</button>
+      ${grupos || '<p class="vazio">Nenhum produto carregado. Conecte à internet e toque em “Enviar agora” na faixa de cima.</p>'}
     </main>
     <footer class="barra">
-      <div class="itens-pedido" id="barra-itens"></div>
-      <div class="linha-total">
-        <div class="total"><small>Total</small><strong id="barra-total">R$ 0,00</strong></div>
-        <button id="btn-pagamento" class="primario" data-acao="pagamento" disabled>Pagamento</button>
+      <div>
+        <div class="resumo-pedido"><span id="barra-resumo"></span><button class="link" id="btn-limpar" data-acao="limpar">Limpar</button></div>
+        <div class="linha-total">
+          <div class="valor"><small>${TOTAL_ROTULO[estado.modo]}</small><b id="barra-total">R$ 0,00</b></div>
+          <button id="btn-cobrar" class="btn ${classeCobrar} grande" data-acao="pagamento" disabled>${rotuloCobrar}</button>
+        </div>
       </div>
     </footer>`;
   atualizarCarrinhoUI();
@@ -570,22 +695,24 @@ function totalCarrinho() {
 }
 
 function atualizarCarrinhoUI() {
-  document.querySelectorAll('[data-qtd]').forEach((el) => {
-    const item = estado.carrinho.find((i) => i.produto.id === el.dataset.qtd);
-    el.hidden = !item;
-    el.textContent = item ? item.qtd : '';
-    el.closest('.produto').classList.toggle('com-qtd', !!item);
+  document.querySelectorAll('[data-prod]').forEach((el) => {
+    const item = estado.carrinho.find((i) => i.produto.id === el.dataset.prod);
+    el.classList.toggle('sel', !!item);
+    el.querySelector('.lado').hidden = !item;
+    if (item) el.querySelector('[data-qtd]').textContent = item.qtd;
+    const nome = el.querySelector('.nome').textContent;
+    const preco = el.querySelector('.preco').textContent;
+    el.querySelector('.toque').setAttribute('aria-label',
+      nome + ', ' + preco + (item ? ', ' + item.qtd + ' no pedido' : '') + '. Toque para somar 1');
   });
-  const itens = $('#barra-itens');
-  if (!itens) return;
-  itens.innerHTML = estado.carrinho.length
-    ? estado.carrinho.map((i) => `
-        <span class="chip">${i.qtd}× ${esc(i.produto.nome)}
-          <button data-acao="remover" data-id="${esc(i.produto.id)}" aria-label="Tirar um">−</button></span>`).join('') +
-      '<button class="chip limpar" data-acao="limpar">Limpar</button>'
-    : '<span class="sutil">Toque nos produtos para montar o pedido</span>';
+  const resumo = $('#barra-resumo');
+  if (!resumo) return;
+  resumo.textContent = estado.carrinho.length
+    ? estado.carrinho.map((i) => i.qtd + '× ' + i.produto.nome).join(' · ')
+    : 'Toque nos produtos para montar o pedido';
+  $('#btn-limpar').hidden = estado.carrinho.length === 0;
   $('#barra-total').textContent = reais(totalCarrinho());
-  $('#btn-pagamento').disabled = estado.carrinho.length === 0;
+  $('#btn-cobrar').disabled = estado.carrinho.length === 0;
 }
 
 function adicionar(id) {
@@ -605,50 +732,71 @@ function remover(id) {
   atualizarCarrinhoUI();
 }
 
+function limparPedido() {
+  const antes = estado.carrinho.map((i) => ({ produto: i.produto, qtd: i.qtd }));
+  estado.carrinho = [];
+  atualizarCarrinhoUI();
+  toast('Pedido limpo', '', {
+    rotulo: 'Desfazer',
+    fn: () => {
+      estado.carrinho = antes;
+      if (estado.tela === 'venda') atualizarCarrinhoUI();
+    }
+  });
+}
+
 /* =========================================================================
  * Tela 3: pagamento
  * ========================================================================= */
 
+const ORDEM_FORMAS = ['ja_pago', 'dinheiro', 'pix', 'debito', 'credito', 'a_pagar'];
+const TITULO_PAGAMENTO = { normal: 'Pagamento', ficha_venda: 'Pagamento das fichas', ficha_resgate: 'Resgate de ficha' };
+const CONFIRMAR = {
+  normal: ['Confirmar venda', 'prim'],
+  ficha_venda: ['Confirmar fichas', 'ficha'],
+  ficha_resgate: ['Confirmar resgate', 'resg']
+};
+
 function renderPagamento() {
   const ap = LS.get('aparelho', {});
-  const formas = formasPermitidas(estado.modo, ap.ponto);
+  const formas = formasPermitidas(estado.modo, ap.ponto)
+    .sort((a, b) => ORDEM_FORMAS.indexOf(a) - ORDEM_FORMAS.indexOf(b));
   if (formas.indexOf(estado.forma) < 0) estado.forma = formas.length === 1 ? formas[0] : null;
   const total = totalCarrinho();
-  const atalhos = [1000, 2000, 5000, 10000].filter((v) => v > total);
+  const notas = [1000, 2000, 5000, 10000].filter((v) => v > total).slice(0, 3);
+  const [rotulo, classe] = CONFIRMAR[estado.modo];
+  const cartao = ['debito', 'credito', 'pix'].indexOf(estado.forma) >= 0;
 
   $('#tela-pagamento').className = 'tela modo-' + estado.modo;
   $('#tela-pagamento').innerHTML = `
-    <header class="topo">
-      <button class="secundario" data-acao="ir-venda">← Voltar</button>
-      <span class="titulo-modo modo-${estado.modo}">${MODOS[estado.modo]}</span>
-      <span class="aviso-sync"></span>
-    </header>
-    <div class="conteudo">
-      <ul class="resumo-itens">
-        ${estado.carrinho.map((i) => `<li><span>${i.qtd}× ${esc(i.produto.nome)}</span><span>${reais(i.qtd * i.produto.preco_centavos)}</span></li>`).join('')}
-      </ul>
-      <div class="total-grande"><small>Total</small>${reais(total)}</div>
-      <div class="formas">
-        ${formas.map((f) => `<button class="forma ${estado.forma === f ? 'sel' : ''} forma-${f}" data-acao="forma" data-forma="${f}">${FORMAS[f]}</button>`).join('')}
+    <header class="topo"><button class="btn" data-acao="ir-venda">← Voltar ao pedido</button><h1>${TITULO_PAGAMENTO[estado.modo]}</h1></header>
+    ${FAIXA_MODO[estado.modo] ? `<div class="faixa-modo ${estado.modo}">${FAIXA_MODO[estado.modo]}</div>` : ''}
+    <div class="corpo">
+      <div class="cartao" style="padding:6px 14px">
+        ${estado.carrinho.map((i) => `<div class="linha"><span>${i.qtd}× ${esc(i.produto.nome)}</span><span class="n">${reais(i.qtd * i.produto.preco_centavos)}</span></div>`).join('')}
       </div>
-      ${estado.forma === 'a_pagar' ? '<p class="alerta">Fichas entregues sem pagamento agora. O membro paga depois.</p>' : ''}
-      ${estado.forma === 'ja_pago' ? '<p class="alerta">O cliente já pagou a ficha. Nada a cobrar.</p>' : ''}
-      ${['debito', 'credito', 'pix'].indexOf(estado.forma) >= 0 ? '<p class="alerta">Cobre ' + reais(total) + ' na maquininha deste ponto.</p>' : ''}
+      <div class="total-g">${reais(total)}</div>
+      <h2 class="pergunta" id="pergunta-forma">${estado.modo === 'ficha_resgate' ? 'A ficha já foi paga?' : 'Como o cliente vai pagar?'}</h2>
+      <div class="formas" role="radiogroup" aria-labelledby="pergunta-forma">
+        ${formas.map((f) => `<button class="forma forma-${f} ${estado.forma === f ? 'sel' : ''}" role="radio" aria-checked="${estado.forma === f}" data-acao="forma" data-forma="${f}">${FORMAS[f]}</button>`).join('')}
+      </div>
+      ${estado.forma === 'a_pagar' ? '<p class="alerta av">Entregue as fichas sem cobrar agora. O membro paga depois.</p>' : ''}
+      ${estado.forma === 'ja_pago' ? '<p class="alerta av">O cliente já pagou a ficha. Nada a cobrar.</p>' : ''}
+      ${cartao ? `<p class="alerta info">Cobre <b>${reais(total)}</b> na maquininha do ${esc(ap.ponto)}.</p>` : ''}
       ${estado.forma === 'dinheiro' ? `
         <div class="dinheiro">
-          <label>Valor recebido
-            <input id="campo-entregue" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${esc(estado.entregue)}">
+          <label class="campo">Quanto o cliente entregou?
+            <input id="campo-entregue" inputmode="decimal" autocomplete="off" placeholder="Ex.: 20,00…" value="${esc(estado.entregue)}" aria-describedby="troco">
           </label>
-          <div class="atalhos">
-            <button data-acao="entregue" data-valor="${total}">Exato</button>
-            ${atalhos.map((v) => `<button data-acao="entregue" data-valor="${v}">${reais(v).replace(',00', '')}</button>`).join('')}
-          </div>
-          <div class="troco"><small>Troco</small><strong id="valor-troco">—</strong></div>
-        </div>` : ''}
-      <button id="btn-confirmar" class="primario grande" data-acao="confirmar" disabled>Confirmar</button>
-    </div>`;
+        </div>
+        <div class="atalhos">
+          <button class="btn" data-acao="entregue" data-valor="${total}">Exato</button>
+          ${notas.map((v) => `<button class="btn" data-acao="entregue" data-valor="${v}">${reais(v).replace(',00', '')}</button>`).join('')}
+        </div>
+        <div class="troco" id="troco" aria-live="polite" hidden></div>` : ''}
+    </div>
+    <div class="rodape"><button id="btn-confirmar" class="btn ${classe} grande w100" data-acao="confirmar" disabled>${rotulo} · ${reais(total)}</button></div>`;
   atualizarPagamentoUI();
-  atualizarAviso();
 }
 
 function atualizarPagamentoUI() {
@@ -656,18 +804,23 @@ function atualizarPagamentoUI() {
   let ok = !!estado.forma && estado.carrinho.length > 0;
   if (estado.forma === 'dinheiro') {
     const entregue = lerReais(estado.entregue);
-    const troco = $('#valor-troco');
+    const troco = $('#troco');
+    const campo = $('#campo-entregue');
     if (isNaN(entregue)) {
-      troco.textContent = '—';
-      troco.className = '';
+      troco.hidden = true;
+      campo.removeAttribute('aria-invalid');
       ok = false;
     } else if (entregue < total) {
-      troco.textContent = 'Faltam ' + reais(total - entregue);
-      troco.className = 'falta';
+      troco.hidden = false;
+      troco.className = 'troco falta';
+      troco.innerHTML = 'Faltam<b>' + reais(total - entregue) + '</b>';
+      campo.setAttribute('aria-invalid', 'true');
       ok = false;
     } else {
-      troco.textContent = reais(entregue - total);
-      troco.className = '';
+      troco.hidden = false;
+      troco.className = 'troco';
+      troco.innerHTML = 'Devolver de troco<b>' + reais(entregue - total) + '</b>';
+      campo.removeAttribute('aria-invalid');
     }
   }
   const btn = $('#btn-confirmar');
@@ -708,7 +861,7 @@ function confirmarVenda() {
     fila.push(venda);
     LS.set('fila_vendas', fila);
   } catch (e) {
-    alert('ERRO: não foi possível salvar a venda neste aparelho. A venda NÃO foi registrada. Tente de novo.');
+    avisoGrave('A venda NÃO foi registrada', 'Não foi possível salvar a venda neste aparelho. Toque em Entendi e confirme de novo. Se repetir, avise um administrador.');
     return;
   }
   try { LS.set('contador', num.contador); } catch (e) { /* ignora */ }
@@ -726,31 +879,33 @@ function confirmarVenda() {
 }
 
 /* =========================================================================
- * Tela 4: pedido confirmado
+ * Tela 4: venda registrada
  * ========================================================================= */
+
+const TITULO_CONFIRMADO = { normal: 'Venda registrada', ficha_venda: 'Fichas registradas', ficha_resgate: 'Resgate registrado' };
 
 function renderConfirmado() {
   const v = estado.ultimaVenda;
   if (!v) { mostrar('venda'); return; }
-  const lista = v.itens.map((i) => `<li><b>${i.quantidade}×</b> ${esc(i.produto_nome)}</li>`).join('');
-  let extra = '';
+  let faixa = '';
   if (v.tipo === 'ficha_venda') {
-    extra = `<div class="faixa faixa-ficha_venda grande">Entregar fichas: ${v.itens.map((i) => i.quantidade + ' ' + esc(i.produto_nome.toLowerCase())).join(', ')}</div>`;
+    faixa = `<div class="faixa-modo ficha_venda grande">Entregar fichas: ${v.itens.map((i) => i.quantidade + ' ' + esc(i.produto_nome.toLowerCase())).join(', ')}</div>`;
   } else if (v.tipo === 'ficha_resgate') {
-    extra = '<div class="faixa faixa-ficha_resgate grande">Recolher as fichas e entregar os produtos</div>';
+    faixa = '<div class="faixa-modo ficha_resgate grande">Recolha as fichas e entregue os produtos</div>';
   }
   $('#tela-confirmado').className = 'tela';
   $('#tela-confirmado').innerHTML = `
-    <div class="conteudo confirmado">
-      <p class="sutil">Pedido</p>
-      <div class="numero-pedido">${esc(v.numero_pedido)}</div>
-      ${extra}
-      <ul class="itens-grandes">${lista}</ul>
-      <p class="linha-pagto">${reais(v.total_centavos)} · ${FORMAS[v.forma_pagamento]}
-        ${v.forma_pagamento === 'dinheiro' ? `<br><span class="troco-final">Troco: ${reais(v.troco_centavos)}</span>` : ''}</p>
-      <button class="primario grande" data-acao="nova-venda">Nova venda</button>
-      <span class="aviso-sync"></span>
-    </div>`;
+    <div class="corpo confirmado">
+      <div class="ok-circulo"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></div>
+      <h1 role="status">${TITULO_CONFIRMADO[v.tipo]}</h1>
+      <div><div class="rotulo">Pedido</div><div class="num-pedido">${esc(v.numero_pedido)}</div></div>
+      ${faixa}
+      <ul class="itens-g">${v.itens.map((i) => `<li>${i.quantidade}× ${esc(i.produto_nome)}</li>`).join('')}</ul>
+      <p class="sutil" style="font-size:17px;margin:0">${reais(v.total_centavos)} · ${FORMAS[v.forma_pagamento]}</p>
+      ${v.forma_pagamento === 'dinheiro' ? `<div class="troco">Devolver de troco<b>${reais(v.troco_centavos)}</b></div>` : ''}
+      <p class="sutil" id="sync-confirmado" style="margin:0"></p>
+    </div>
+    <div class="rodape"><button class="btn prim grande w100" data-acao="nova-venda">Nova venda</button></div>`;
 }
 
 /* =========================================================================
@@ -767,33 +922,33 @@ function renderHistorico() {
 
   $('#tela-historico').className = 'tela';
   $('#tela-historico').innerHTML = `
-    <header class="topo">
-      <button class="secundario" data-acao="ir-venda">← Venda</button>
-      <span class="titulo-modo">Histórico de hoje</span>
-      <button class="aviso-sync" data-acao="sincronizar"></button>
-    </header>
-    <div class="conteudo">
-      <p class="sutil">${conf.length} venda(s) · recebido neste aparelho: <b>${reais(totalDia)}</b></p>
+    <header class="topo"><button class="btn" data-acao="ir-venda">← Venda</button><h1>Vendas de hoje</h1></header>
+    ${faixaSync()}
+    <div class="corpo">
+      <div class="dupla">
+        <div class="cartao"><div class="rotulo">Vendas</div><div class="destaque">${conf.length}</div></div>
+        <div class="cartao"><div class="rotulo">Recebido neste aparelho</div><div class="destaque">${reais(totalDia)}</div></div>
+      </div>
       ${vendas.length ? '' : '<p class="vazio">Nenhuma venda hoje neste aparelho.</p>'}
       <ul class="historico">
         ${vendas.map((v) => {
           const fila = naFila.get(v.id);
+          const cancelada = v.status === 'cancelada';
           let situacao;
-          if (v.status === 'cancelada') situacao = '<span class="tag cancelada">Cancelada' + (cancPend.has(v.id) ? ' · envio pendente' : '') + '</span>';
+          if (cancelada) situacao = cancPend.has(v.id) ? '<span class="tag pendente">Cancelamento aguardando internet</span>' : '';
           else if (fila && fila.erro) situacao = '<span class="tag erro">Recusada: ' + esc(fila.erro) + '</span>';
-          else if (fila) situacao = '<span class="tag pendente">Pendente</span>';
+          else if (fila) situacao = '<span class="tag pendente">Aguardando internet</span>';
           else situacao = '<span class="tag ok">Enviada</span>';
           return `
-          <li class="${v.status === 'cancelada' ? 'riscada' : ''}">
-            <div class="h-linha1"><b>${esc(v.numero_pedido)}</b> <span>${hora(v.criado_em)}</span>
-              ${v.tipo !== 'normal' ? `<span class="tag modo-${v.tipo}">${MODOS[v.tipo]}</span>` : ''}
-              <b class="h-total">${reais(v.total_centavos)}</b></div>
-            <div class="h-linha2">${v.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')}</div>
-            <div class="h-linha3">${FORMAS[v.forma_pagamento]} · ${esc(v.operador)} · ${situacao}
-              ${v.motivo_cancelamento ? '<br>Motivo: ' + esc(v.motivo_cancelamento) : ''}
-              ${v.erro_cancelamento ? '<br><span class="tag erro">Cancelamento recusado: ' + esc(v.erro_cancelamento) + '</span>' : ''}
-            </div>
-            ${v.status !== 'cancelada' ? `<button class="perigo pequeno" data-acao="cancelar" data-id="${esc(v.id)}">Cancelar</button>` : ''}
+          <li class="venda ${cancelada ? 'cancelada' : ''}">
+            <div class="l1"><b>${esc(v.numero_pedido)}</b><span class="sutil">${hora(v.criado_em)}</span>
+              ${cancelada ? '<span class="tag cancelada">Cancelada</span>' : (v.tipo !== 'normal' ? `<span class="tag ${v.tipo}">${v.tipo === 'ficha_venda' ? 'Venda de ficha' : 'Resgate de ficha'}</span>` : '')}
+              <span class="total-venda n">${reais(v.total_centavos)}</span></div>
+            <div class="itens">${v.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')}</div>
+            <div class="sutil">${FORMAS[v.forma_pagamento]} · ${esc(v.operador)} ${situacao ? '· ' + situacao : ''}</div>
+            ${v.motivo_cancelamento ? `<div class="sutil">Motivo: ${esc(v.motivo_cancelamento)}</div>` : ''}
+            ${v.erro_cancelamento ? `<p class="alerta erro">Cancelamento recusado: ${esc(v.erro_cancelamento)}</p>` : ''}
+            ${!cancelada ? `<button class="btn contorno-perigo" data-acao="cancelar" data-id="${esc(v.id)}" aria-label="Cancelar a venda ${esc(v.numero_pedido)}">Cancelar esta venda…</button>` : ''}
           </li>`;
         }).join('')}
       </ul>
@@ -801,38 +956,66 @@ function renderHistorico() {
   atualizarAviso();
 }
 
+const MOTIVOS = ['Lançada errado', 'Cliente desistiu', 'Forma de pagamento errada'];
+
 function pedirCancelamento(id) {
+  const v = historico().vendas.find((x) => x.id === id);
+  if (!v) return;
+  const tipo = v.tipo === 'ficha_venda' ? ' · Venda de ficha' : v.tipo === 'ficha_resgate' ? ' · Resgate de ficha' : '';
+  const naMaquininha = ['debito', 'credito', 'pix'].indexOf(v.forma_pagamento) >= 0;
+  estado.folhaOk = null;
+  abrirFolha(`
+    <form data-form="cancelar" data-id="${esc(id)}" style="display:flex;flex-direction:column;gap:12px" novalidate>
+      <h2 id="folha-titulo">Cancelar a venda ${esc(v.numero_pedido)}?</h2>
+      <div class="cartao" style="padding:10px 12px">${v.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')}<br>
+        <b>${reais(v.total_centavos)}</b>${tipo} · ${FORMAS[v.forma_pagamento]}</div>
+      <fieldset class="opcoes">
+        <legend class="rotulo">Qual o motivo?</legend>
+        ${MOTIVOS.map((m) => `<label class="opcao"><input type="radio" name="motivo" value="${esc(m)}">${esc(m)}</label>`).join('')}
+        <label class="opcao"><input type="radio" name="motivo" value="outro">Outro motivo…</label>
+      </fieldset>
+      <label class="campo" id="campo-outro" hidden>Descreva o motivo<textarea name="outro" rows="2" maxlength="200"></textarea></label>
+      ${naMaquininha ? '<p class="alerta av">Foi pago na maquininha: faça o estorno também na maquininha.</p>' : ''}
+      <button class="btn perigo grande w100" type="submit" disabled>Cancelar venda ${esc(v.numero_pedido)}</button>
+      <button class="btn w100" type="button" data-acao="fechar-folha">Voltar sem cancelar</button>
+    </form>`);
+}
+
+function motivoEscolhido(form) {
+  const m = form.querySelector('input[name=motivo]:checked');
+  if (!m) return '';
+  return m.value === 'outro' ? form.outro.value.trim() : m.value;
+}
+
+function atualizarFormCancelar(form) {
+  const m = form.querySelector('input[name=motivo]:checked');
+  $('#campo-outro').hidden = !(m && m.value === 'outro');
+  form.querySelector('button[type=submit]').disabled = !motivoEscolhido(form);
+}
+
+function enviarCancelamento(form) {
+  const id = form.dataset.id;
+  const motivo = motivoEscolhido(form);
+  if (!motivo) return;
   const h = historico();
   const v = h.vendas.find((x) => x.id === id);
-  if (!v) return;
-  const dlg = $('#dlg-cancelar');
-  $('#dlg-cancelar-num').textContent = v.numero_pedido;
-  const campo = $('#dlg-cancelar-motivo');
-  campo.value = '';
-  dlg.onclose = () => {
-    if (dlg.returnValue !== 'ok') return;
-    const motivo = campo.value.trim();
-    if (!motivo) { toast('Informe o motivo.', 'erro'); return; }
-    const h2 = historico();
-    const v2 = h2.vendas.find((x) => x.id === id);
-    if (!v2) return;
-    v2.status = 'cancelada';
-    v2.motivo_cancelamento = motivo;
-    delete v2.erro_cancelamento;
-    salvarHistorico(h2);
-    try {
-      const fila = LS.get('fila_cancelamentos', []).filter((c) => c.id !== id);
-      fila.push({ id, motivo });
-      LS.set('fila_cancelamentos', fila);
-    } catch (e) {
-      alert('Não foi possível salvar o cancelamento neste aparelho.');
-      return;
-    }
-    renderHistorico();
-    sincronizar();
-  };
-  dlg.returnValue = '';
-  dlg.showModal();
+  if (!v) { fecharFolha(); return; }
+  try {
+    const fila = LS.get('fila_cancelamentos', []).filter((c) => c.id !== id);
+    fila.push({ id, motivo });
+    LS.set('fila_cancelamentos', fila);
+  } catch (e) {
+    avisoGrave('O cancelamento NÃO foi salvo', 'Não foi possível salvar o cancelamento neste aparelho. Tente de novo.');
+    return;
+  }
+  v.status = 'cancelada';
+  v.motivo_cancelamento = motivo;
+  delete v.erro_cancelamento;
+  salvarHistorico(h);
+  fecharFolha();
+  toast('Venda ' + v.numero_pedido + ' cancelada.', 'ok');
+  renderHistorico();
+  sincronizar();
 }
 
 /* =========================================================================
@@ -840,7 +1023,7 @@ function pedirCancelamento(id) {
  * ========================================================================= */
 
 const ABAS_ADMIN = [
-  ['resumo', 'Resumo do dia'],
+  ['resumo', 'Resumo'],
   ['fechamento', 'Fechamento'],
   ['produtos', 'Produtos'],
   ['aparelhos', 'Aparelhos'],
@@ -850,17 +1033,20 @@ const ABAS_ADMIN = [
 function renderAdmin() {
   if (!estado.sessao) { estado.aposLogin = 'admin'; mostrar('login'); return; }
   const ap = LS.get('aparelho', null);
-  $('#tela-admin').className = 'tela admin';
+  $('#tela-admin').className = 'tela';
   $('#tela-admin').innerHTML = `
-    <header class="topo">
-      <span class="titulo-modo">Administração · ${esc(estado.sessao.usuario)}</span>
-      ${ap ? '<button class="secundario" data-acao="ir-venda">Vendas</button>' : ''}
-      <button class="secundario" data-acao="logout">Sair</button>
+    <header class="cab">
+      ${logo(40)}
+      <div class="quem"><b>Administração</b><span>${esc(estado.sessao.usuario)}</span></div>
+      ${ap ? '<button class="btn" data-acao="ir-venda">Vendas</button>' : ''}
+      <button class="btn" data-acao="logout">Sair</button>
     </header>
-    <nav class="abas">
-      ${ABAS_ADMIN.map(([id, t]) => `<button class="${estado.abaAdmin === id ? 'sel' : ''}" data-acao="aba" data-aba="${id}">${t}</button>`).join('')}
+    <nav class="abas" aria-label="Seções da administração">
+      ${ABAS_ADMIN.map(([id, t]) => `<button class="aba ${estado.abaAdmin === id ? 'sel' : ''}" aria-current="${estado.abaAdmin === id ? 'page' : 'false'}" data-acao="aba" data-aba="${id}">${t}</button>`).join('')}
     </nav>
-    <div class="conteudo" id="admin-conteudo"><p class="sutil">Carregando…</p></div>`;
+    <div class="corpo" id="admin-conteudo"><p class="sutil" role="status">Carregando…</p></div>`;
+  const sel = $('#tela-admin .aba.sel');
+  if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'center' });
   carregarAbaAdmin();
 }
 
@@ -882,209 +1068,83 @@ async function carregarAbaAdmin(forcar) {
       }
     }
   } catch (e) {
-    if (estado.tela !== 'admin') return;
-    $('#admin-conteudo').innerHTML = `<p class="alerta erro">${esc(e.message)}</p>
-      <button class="secundario" data-acao="recarregar-aba">Tentar de novo</button>`;
+    if (estado.tela !== 'admin' || e.codigo === 'sessao') return;
+    $('#admin-conteudo').innerHTML = `<p class="alerta erro">${esc(e.message)}${e.rede ? ' Confira a internet.' : ''}</p>
+      <button class="btn" data-acao="recarregar-aba">Tentar de novo</button>`;
     return;
   }
   if (estado.tela !== 'admin' || estado.abaAdmin !== aba) return;
   ({ produtos: renderProdutos, aparelhos: renderAparelhos, admins: renderAdmins, resumo: renderResumo, fechamento: renderFechamento })[aba]();
 }
 
-/* ---------- Produtos ---------- */
-
-function opcoesCategoria(sel) {
-  return CATEGORIAS.map(([c, t]) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${t}</option>`).join('');
+function carregando() {
+  const c = $('#admin-conteudo');
+  if (c) c.innerHTML = '<p class="sutil" role="status">Carregando…</p>';
 }
 
-function renderProdutos() {
-  const ps = estado.admin.produtos;
-  $('#admin-conteudo').innerHTML = `
-    <form class="cartao novo-produto" data-form="produto-novo">
-      <h3>Novo produto</h3>
-      <div class="campos-produto">
-        <input name="nome" placeholder="Nome" required>
-        <select name="categoria">${opcoesCategoria('comida')}</select>
-        <input name="preco" inputmode="decimal" placeholder="Preço (ex.: 6,00)" required>
-      </div>
-      <button class="primario" type="submit">Criar produto</button>
-    </form>
-    <p class="sutil">Mude o que precisar na linha e toque em Salvar. Produto inativo não aparece na tela de venda.</p>
-    ${ps.map((p, i) => `
-      <div class="cartao produto-adm ${p.ativo ? '' : 'inativo'}" data-produto="${esc(p.id)}">
-        <div class="ordem">
-          <button data-acao="mover" data-id="${esc(p.id)}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">▲</button>
-          <button data-acao="mover" data-id="${esc(p.id)}" data-dir="1" ${i === ps.length - 1 ? 'disabled' : ''} aria-label="Descer">▼</button>
-        </div>
-        <div class="campos-produto">
-          <input data-campo="nome" value="${esc(p.nome)}">
-          <select data-campo="categoria">${opcoesCategoria(p.categoria)}</select>
-          <input data-campo="preco" inputmode="decimal" value="${centavosParaCampo(p.preco_centavos)}">
-          <label class="check"><input type="checkbox" data-campo="ativo" ${p.ativo ? 'checked' : ''}> Ativo</label>
-        </div>
-        <button class="primario pequeno" data-acao="produto-salvar" data-id="${esc(p.id)}">Salvar</button>
-      </div>`).join('')}`;
+// Avisa antes de sair da aba Produtos com preços alterados e não salvos.
+function precosNaoSalvos() {
+  return estado.abaAdmin === 'produtos' && Object.keys(estado.admin.sujos || {}).length > 0;
 }
-
-async function salvarProduto(id) {
-  const linha = document.querySelector(`[data-produto="${CSS.escape(id)}"]`);
-  const preco = lerReais(linha.querySelector('[data-campo=preco]').value);
-  if (isNaN(preco)) { toast('Preço inválido.', 'erro'); return; }
-  const atual = estado.admin.produtos.find((p) => p.id === id);
-  const produto = {
-    id,
-    nome: linha.querySelector('[data-campo=nome]').value.trim(),
-    categoria: linha.querySelector('[data-campo=categoria]').value,
-    preco_centavos: preco,
-    ativo: linha.querySelector('[data-campo=ativo]').checked,
-    ordem: atual ? atual.ordem : undefined
-  };
-  try {
-    await apiAdmin('produto_salvar', { produto });
-    toast('Produto salvo: ' + produto.nome, 'ok');
-    estado.ultimoCatalogo = 0;
-    await carregarAbaAdmin(true);
-  } catch (e) {
-    if (e.codigo !== 'sessao') toast(e.message, 'erro');
+function sairComCuidado(seguir) {
+  if (estado.tela === 'admin' && precosNaoSalvos()) {
+    confirmar({
+      titulo: 'Sair sem salvar os preços?',
+      texto: 'Há preços alterados que ainda não foram salvos.',
+      botao: 'Sair sem salvar',
+      voltar: 'Continuar editando',
+      onOk: () => { estado.admin.sujos = {}; seguir(); }
+    });
+  } else {
+    seguir();
   }
 }
 
-async function criarProduto(form) {
-  const preco = lerReais(form.preco.value);
-  if (isNaN(preco)) { toast('Preço inválido.', 'erro'); return; }
-  try {
-    await apiAdmin('produto_salvar', { produto: { nome: form.nome.value.trim(), categoria: form.categoria.value, preco_centavos: preco, ativo: true } });
-    toast('Produto criado.', 'ok');
-    estado.ultimoCatalogo = 0;
-    await carregarAbaAdmin(true);
-  } catch (e) {
-    if (e.codigo !== 'sessao') toast(e.message, 'erro');
-  }
+/* ---------- Seleção de data ---------- */
+
+function somarDias(aaaammdd, n) {
+  const [a, m, d] = aaaammdd.split('-').map(Number);
+  return new Date(Date.UTC(a, m - 1, d + n)).toISOString().slice(0, 10);
 }
 
-async function moverProduto(id, dir) {
-  const ps = estado.admin.produtos.slice();
-  const i = ps.findIndex((p) => p.id === id);
-  const j = i + dir;
-  if (i < 0 || j < 0 || j >= ps.length) return;
-  [ps[i], ps[j]] = [ps[j], ps[i]];
-  estado.admin.produtos = ps;
-  renderProdutos();
-  try {
-    await apiAdmin('produtos_ordenar', { ids: ps.map((p) => p.id) });
-    estado.ultimoCatalogo = 0;
-    await carregarAbaAdmin(true);
-  } catch (e) {
-    if (e.codigo !== 'sessao') toast(e.message, 'erro');
-  }
+function rotuloData(aaaammdd) {
+  const [a, m, d] = aaaammdd.split('-').map(Number);
+  const txt = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(new Date(Date.UTC(a, m - 1, d)));
+  return (aaaammdd === hoje() ? 'Hoje, ' : '') + txt;
 }
 
-/* ---------- Aparelhos ---------- */
-
-function renderAparelhos() {
-  const meu = LS.get('aparelho', null);
-  const lista = estado.admin.aparelhos.slice().sort((a, b) => (b.ativo - a.ativo) || a.id.localeCompare(b.id));
-  $('#admin-conteudo').innerHTML = `
-    <button class="primario" data-acao="autorizar-este">Autorizar este aparelho</button>
-    ${lista.length ? '' : '<p class="vazio">Nenhum aparelho autorizado ainda.</p>'}
-    ${lista.map((a) => `
-      <div class="cartao ${a.ativo ? '' : 'inativo'}">
-        <div><b>${esc(a.nome)}</b> <span class="selo-ponto">${esc(a.ponto)}</span>
-          ${meu && meu.id === a.id ? '<span class="tag ok">este aparelho</span>' : ''}
-          ${a.ativo ? '' : '<span class="tag cancelada">revogado</span>'}</div>
-        <div class="sutil">Última sincronização: ${dataHora(a.ultima_sincronizacao)} · Pendentes: ${a.pendentes}</div>
-        ${a.ativo ? `<button class="perigo pequeno" data-acao="revogar" data-id="${esc(a.id)}" data-nome="${esc(a.nome)}">Revogar</button>` : ''}
-      </div>`).join('')}`;
-}
-
-async function revogarAparelho(id, nome) {
-  if (!confirm('Revogar o aparelho "' + nome + '"? Ele não conseguirá mais enviar vendas.')) return;
-  try {
-    await apiAdmin('aparelho_revogar', { id });
-    toast('Aparelho revogado.', 'ok');
-    await carregarAbaAdmin(true);
-  } catch (e) {
-    if (e.codigo !== 'sessao') toast(e.message, 'erro');
-  }
-}
-
-/* ---------- Administradores ---------- */
-
-function renderAdmins() {
-  $('#admin-conteudo').innerHTML = `
-    ${estado.admin.admins.map((a) => `
-      <div class="cartao ${a.ativo ? '' : 'inativo'}">
-        <b>${esc(a.usuario)}</b> ${a.ativo ? '<span class="tag ok">ativo</span>' : '<span class="tag cancelada">desativado</span>'}
-        ${a.usuario.toLowerCase() === estado.sessao.usuario.toLowerCase() ? '<span class="sutil">(você)</span>'
-          : `<button class="${a.ativo ? 'perigo' : 'secundario'} pequeno" data-acao="admin-ativo" data-usuario="${esc(a.usuario)}" data-ativo="${a.ativo ? '0' : '1'}">${a.ativo ? 'Desativar' : 'Ativar'}</button>`}
-      </div>`).join('')}
-    <form class="cartao" data-form="admin-novo">
-      <h3>Novo administrador</h3>
-      <p class="sutil">Se o usuário já existir, a senha dele será redefinida.</p>
-      <label>Usuário <input name="usuario" autocapitalize="none" required></label>
-      <label>Senha (mín. 6) <input name="senha" type="password" autocomplete="new-password" minlength="6" required></label>
-      <button class="primario" type="submit">Salvar administrador</button>
-    </form>
-    <form class="cartao" data-form="trocar-senha">
-      <h3>Trocar minha senha</h3>
-      <label>Senha atual <input name="atual" type="password" autocomplete="current-password" required></label>
-      <label>Senha nova (mín. 6) <input name="nova" type="password" autocomplete="new-password" minlength="6" required></label>
-      <button class="primario" type="submit">Trocar senha</button>
-    </form>`;
-}
-
-async function salvarAdmin(form) {
-  try {
-    const usuario = form.usuario.value.trim();
-    const existente = (estado.admin.admins || []).find((a) => a.usuario.toLowerCase() === usuario.toLowerCase());
-    await apiAdmin('admin_salvar', { usuario, senha: form.senha.value, ativo: existente ? existente.ativo : true });
-    toast('Administrador salvo.', 'ok');
-    await carregarAbaAdmin(true);
-  } catch (e) {
-    if (e.codigo !== 'sessao') toast(e.message, 'erro');
-  }
-}
-
-async function mudarAtivoAdmin(usuario, ativo) {
-  try {
-    await apiAdmin('admin_salvar', { usuario, ativo });
-    await carregarAbaAdmin(true);
-  } catch (e) {
-    if (e.codigo !== 'sessao') toast(e.message, 'erro');
-  }
-}
-
-async function trocarSenha(form) {
-  try {
-    await apiAdmin('trocar_senha', { senha_atual: form.atual.value, senha_nova: form.nova.value });
-    toast('Senha trocada.', 'ok');
-    form.reset();
-  } catch (e) {
-    if (e.codigo !== 'sessao') toast(e.message, 'erro');
-  }
+function seletorData(valor, qual) {
+  return `
+    <div class="seletor-data">
+      <button class="btn" data-acao="dia" data-qual="${qual}" data-delta="-1">← Anterior</button>
+      <span class="data">${rotuloData(valor)}</span>
+      <button class="btn" data-acao="dia" data-qual="${qual}" data-delta="1" ${valor >= hoje() ? 'disabled' : ''}>Próximo →</button>
+    </div>
+    <div class="linha" style="padding:0">
+      <label class="ir-data" style="flex:1">Ir para <input type="date" value="${valor}" max="${hoje()}" data-data="${qual}"></label>
+      <button class="link" data-acao="recarregar-aba">Atualizar</button>
+    </div>`;
 }
 
 /* ---------- Resumo do dia ---------- */
 
-function seletorData(valor, acao) {
-  return `<div class="seletor-data">
-    <input type="date" value="${valor}" data-data="${acao}">
-    <button class="secundario pequeno" data-acao="recarregar-aba">Atualizar</button>
-  </div>`;
-}
-
-function blocoAparelhos(r) {
+function blocoAparelhos(r, comPasso) {
   if (!r.aparelhos.length) return '';
-  return `<div class="cartao"><h3>Aparelhos</h3>${r.aparelhos.map((a) => {
-    const alerta = alertaAparelho(a, r);
-    return `<div class="${alerta ? 'alerta erro' : ''}"><b>${esc(a.nome)}</b> (${esc(a.ponto)}) · última sincronização ${dataHora(a.ultima_sincronizacao)}
-      · pendentes: ${a.pendentes}${alerta ? '<br>⚠ ' + alerta : ''}</div>`;
-  }).join('')}</div>`;
+  return `<section class="cartao">
+    <h3 class="${comPasso ? 'passo' : ''}">${comPasso ? '<i>1</i>' : ''}${comPasso ? 'Aparelhos sincronizados?' : 'Aparelhos'}</h3>
+    ${r.aparelhos.map((a) => {
+      const alerta = alertaAparelho(a, r);
+      return `<div class="linha"><span><b>${esc(a.nome)}</b> <span class="sutil">(${esc(a.ponto)})</span><br>
+        <span class="sutil">Último envio: ${dataHora(a.ultima_sincronizacao)} · ${a.pendentes} pendente(s)</span></span>
+        ${alerta ? '<span class="tag pendente">Verificar</span>' : '<span class="tag ok">Pronto</span>'}</div>
+        ${alerta ? `<p class="alerta av">${esc(alerta)}</p>` : ''}`;
+    }).join('')}
+  </section>`;
 }
 
 // R12: avisa se o aparelho informou vendas pendentes ou está sem contato há muito tempo no dia do fechamento.
 function alertaAparelho(a, r) {
-  if (a.pendentes > 0) return a.pendentes + ' venda(s) pendente(s) neste aparelho. Conecte-o à internet antes de fechar.';
+  if (a.pendentes > 0) return a.pendentes + ' venda(s) pendente(s) no ' + a.nome + '. Conecte-o à internet antes de fechar.';
   if (r.data === hoje()) {
     const min = minutosDesde(a.ultima_sincronizacao);
     if (min > 15) {
@@ -1097,40 +1157,43 @@ function alertaAparelho(a, r) {
 
 function renderResumo() {
   const r = estado.admin.resumo;
-  const blocoPonto = (p) => {
+  const recebido = (p) => FORMAS_PAGAS.reduce((s, f) => s + r.pontos[p].por_forma[f], 0);
+  const qtd = r.pontos.P1.qtd_vendas + r.pontos.P2.qtd_vendas;
+  const cancs = r.pontos.P1.cancelamentos.map((c) => Object.assign({ ponto: 'P1' }, c))
+    .concat(r.pontos.P2.cancelamentos.map((c) => Object.assign({ ponto: 'P2' }, c)));
+  const cartaoPonto = (p) => {
     const d = r.pontos[p];
-    const totalForma = FORMAS_PAGAS.reduce((s, f) => s + d.por_forma[f], 0);
-    return `<div class="cartao">
+    return `<div class="cartao" style="padding:12px">
       <h3>${p} · ${d.qtd_vendas} venda(s)</h3>
-      <p class="sutil">Vendas: ${d.por_tipo.normal} · Fichas vendidas: ${d.por_tipo.ficha_venda} · Fichas resgatadas: ${d.por_tipo.ficha_resgate}</p>
-      <table class="tabela">
-        ${FORMAS_PAGAS.map((f) => `<tr><td>${FORMAS[f]}</td><td class="num">${reais(d.por_forma[f])}</td></tr>`).join('')}
-        <tr class="soma"><td>Total recebido</td><td class="num">${reais(totalForma)}</td></tr>
-      </table>
-      ${p === 'P1' ? `<p>Fichas a pagar no dia: <b>${reais(d.fichas_a_pagar_dia_centavos)}</b> · Resgates pagos na hora: <b>${reais(d.resgates_pagos_na_hora_dia_centavos)}</b></p>` : ''}
-      ${blocoCancelamentos(d.cancelamentos)}
+      ${FORMAS_PAGAS.map((f) => `<div class="linha" style="font-size:15px"><span>${FORMAS[f]}</span><span class="n">${reais(d.por_forma[f])}</span></div>`).join('')}
+      <div class="linha" style="font-size:15px"><b>Total</b><b class="n">${reais(recebido(p))}</b></div>
+      <p class="sutil" style="margin:6px 0 0">Fichas vendidas: ${d.por_tipo.ficha_venda} · resgatadas: ${d.por_tipo.ficha_resgate}</p>
     </div>`;
   };
+  const diaP1 = r.pontos.P1.fichas_a_pagar_dia_centavos - r.pontos.P1.resgates_pagos_na_hora_dia_centavos;
   $('#admin-conteudo').innerHTML = `
     ${seletorData(estado.admin.dataResumo, 'resumo')}
-    ${blocoAparelhos(r)}
-    ${blocoPonto('P1')}
-    ${blocoPonto('P2')}
-    <div class="cartao"><h3>Fichas a pagar (P1, acumulado)</h3>
-      <p class="numero-destaque ${r.fichas_a_pagar_acumulado_centavos > 0 ? 'falta' : ''}">${reais(r.fichas_a_pagar_acumulado_centavos)}</p>
-      <p class="sutil">Fichas entregues “a pagar” menos resgates pagos na hora. Positivo = há fichas ainda não pagas.</p></div>
-    <div class="cartao"><h3>Por produto</h3>
+    <div class="cartao"><div class="rotulo">Recebido no dia (P1 + P2)</div>
+      <div class="destaque">${reais(recebido('P1') + recebido('P2'))}</div>
+      <div class="sutil">${qtd} venda(s) · ${cancs.length} cancelamento(s)</div></div>
+    <div class="dupla">${cartaoPonto('P1')}${cartaoPonto('P2')}</div>
+    <div class="cartao"><h3>Fichas a pagar (P1)</h3>
+      <div class="destaque" style="${r.fichas_a_pagar_acumulado_centavos > 0 ? 'color:var(--aviso)' : ''}">${reais(r.fichas_a_pagar_acumulado_centavos)}</div>
+      <p class="sutil" style="margin:6px 0 0">No dia: ${reais(diaP1)}. Fichas entregues “a pagar” menos resgates pagos na hora. Só informativo.</p></div>
+    <div class="cartao"><h3>Mais vendidos</h3>
       ${r.por_produto.length ? `<table class="tabela">
-        <tr><th>Produto</th><th class="num">Qtd</th><th class="num">Total</th></tr>
-        ${r.por_produto.map((p) => `<tr><td>${esc(p.produto_nome)}</td><td class="num">${p.quantidade}</td><td class="num">${reais(p.total_centavos)}</td></tr>`).join('')}
+        <thead><tr><th>Produto</th><th class="n">Qtd</th><th class="n">Total</th></tr></thead>
+        <tbody>${r.por_produto.map((p) => `<tr><td>${esc(p.produto_nome)}</td><td class="n">${p.quantidade}</td><td class="n">${reais(p.total_centavos)}</td></tr>`).join('')}</tbody>
       </table>
-      <p class="sutil">Inclui vendas comuns, fichas vendidas e fichas resgatadas.</p>` : '<p class="vazio">Sem vendas.</p>'}
-    </div>`;
+      <p class="sutil" style="margin:6px 0 0">Inclui vendas comuns, fichas vendidas e fichas resgatadas.</p>` : '<p class="vazio">Sem vendas neste dia.</p>'}
+    </div>
+    <div class="cartao"><h3>Cancelamentos (${cancs.length})</h3>${listaCancelamentos(cancs)}</div>
+    ${blocoAparelhos(r, false)}`;
 }
 
-function blocoCancelamentos(lista) {
-  if (!lista.length) return '<p class="sutil">Nenhum cancelamento.</p>';
-  return `<p><b>Cancelamentos (${lista.length})</b></p><ul class="lista-simples">${lista.map((c) =>
+function listaCancelamentos(lista) {
+  if (!lista.length) return '<p class="sutil" style="margin:0">Nenhum cancelamento.</p>';
+  return `<ul class="lista-simples">${lista.map((c) =>
     `<li>${esc(c.numero_pedido)} · ${reais(c.total_centavos)} · ${FORMAS[c.forma_pagamento] || ''} · ${esc(c.operador)} — ${esc(c.motivo)}</li>`).join('')}</ul>`;
 }
 
@@ -1150,7 +1213,7 @@ function prepararFechamento(resumo) {
   campos.fundo = c ? centavosParaCampo(c.fundo_troco_centavos) : '';
   campos.contado = c ? centavosParaCampo(c.dinheiro_contado_centavos) : '';
   if (c && c.observacao) campos.observacao = c.observacao;
-  estado.admin.fech = { resumo, campos };
+  estado.admin.fech = { resumo, campos, erros: {} };
 }
 
 function valorCampo(chave) {
@@ -1158,60 +1221,68 @@ function valorCampo(chave) {
   return isNaN(v) ? null : v;
 }
 
+function campoFech(chave, rotulo) {
+  const f = estado.admin.fech;
+  const erro = f.erros[chave];
+  return `<input inputmode="decimal" autocomplete="off" placeholder="Digite…" data-fech="${chave}" value="${esc(f.campos[chave])}"
+    aria-label="${esc(rotulo)}" ${erro ? `aria-invalid="true" aria-describedby="erro-${chave.replace('.', '-')}"` : ''}>`;
+}
+
+function erroFech(chave) {
+  const erro = estado.admin.fech.erros[chave];
+  return erro ? `<p class="erro-campo" id="erro-${chave.replace('.', '-')}">${esc(erro)}</p>` : '';
+}
+
 function renderFechamento() {
   const { resumo: r, campos } = estado.admin.fech;
   const ex = r.fechamento_existente;
-  const alertas = r.aparelhos.map((a) => alertaAparelho(a, r)).filter(Boolean);
-  const tabelaPonto = (p) => {
+  const ultimo = ex ? (ex.caixa_dinheiro || Object.values(ex.pontos)[0] || {}) : null;
+  const secaoPonto = (p, n) => {
     const app = r.pontos[p].por_forma;
-    return `<div class="cartao"><h3>${p} · maquininha do ${p}</h3>
-      <table class="tabela fech">
-        <tr><th class="col-forma">Forma</th><th class="num">App</th><th>Máquina</th><th class="num">Diferença</th></tr>
-        ${['credito', 'debito', 'pix'].map((f) => `
-          <tr><td>${FORMAS[f]}</td><td class="num">${reais(app[f])}</td>
-            <td><input inputmode="decimal" placeholder="0,00" data-fech="${p}.${f}" value="${esc(campos[p + '.' + f])}"></td>
-            <td class="num" id="dif-${p}-${f}"></td></tr>`).join('')}
-        <tr class="soma"><td>Total</td><td class="num">${reais(app.credito + app.debito + app.pix)}</td>
-          <td class="num" id="maq-${p}-total"></td><td class="num" id="dif-${p}-total"></td></tr>
-      </table>
-      ${blocoCancelamentos(r.pontos[p].cancelamentos)}
-    </div>`;
+    return `<section class="cartao">
+      <h3 class="passo"><i>${n}</i>Maquininha do ${p}</h3>
+      <p class="sutil" style="margin:0 0 4px">Digite os totais do relatório da maquininha do ${p}.</p>
+      ${['credito', 'debito', 'pix'].map((f) => `
+        <div class="maq"><span class="forma-n">${FORMAS[f]}<small>App: ${reais(app[f])}</small></span>
+          ${campoFech(p + '.' + f, FORMAS[f] + ' na maquininha do ' + p)}
+          <span class="dif" id="dif-${p}-${f}"></span>
+          ${erroFech(p + '.' + f)}</div>`).join('')}
+      <div class="maq soma"><span>Total</span><span class="n" style="text-align:right" id="maq-${p}-total"></span><span class="dif" id="dif-${p}-total"></span></div>
+      <p class="alerta info" id="dica-${p}" hidden><b>Dica:</b> as diferenças de crédito e de débito se anulam. Provavelmente a forma foi escolhida errada; não é falta de dinheiro.</p>
+    </section>`;
   };
   $('#admin-conteudo').innerHTML = `
     ${seletorData(estado.admin.dataFech, 'fechamento')}
-    ${ex ? `<p class="alerta">Este dia já foi fechado. Salvar de novo substitui o fechamento (a versão anterior fica no log).</p>` : ''}
-    ${blocoAparelhos(r)}
-    ${alertas.length ? '' : '<p class="alerta ok">Todos os aparelhos ativos estão sincronizados.</p>'}
-    ${tabelaPonto('P1')}
-    ${tabelaPonto('P2')}
-    <p class="dica">💡 Se a diferença de crédito e a de débito se anulam, provavelmente a forma foi escolhida errada; não é falta de dinheiro.</p>
-    <div class="cartao"><h3>Dinheiro (caixa único dos dois pontos)</h3>
-      <table class="tabela fech">
-        <tr><td>Fundo de troco (início do dia)</td><td><input inputmode="decimal" placeholder="0,00" data-fech="fundo" value="${esc(campos.fundo)}"></td></tr>
-        <tr><td>Dinheiro lançado no P1</td><td class="num">${reais(r.pontos.P1.por_forma.dinheiro)}</td></tr>
-        <tr><td>Dinheiro lançado no P2</td><td class="num">${reais(r.pontos.P2.por_forma.dinheiro)}</td></tr>
-        <tr><td>Esperado no caixa</td><td class="num" id="din-esperado"></td></tr>
-        <tr><td>Contado no fim do dia</td><td><input inputmode="decimal" placeholder="0,00" data-fech="contado" value="${esc(campos.contado)}"></td></tr>
-        <tr class="soma"><td>Diferença</td><td class="num" id="din-dif"></td></tr>
-      </table>
-    </div>
-    <div class="cartao"><h3>Fichas a pagar (P1)</h3>
-      <p>No dia: <b>${reais(r.pontos.P1.fichas_a_pagar_dia_centavos - r.pontos.P1.resgates_pagos_na_hora_dia_centavos)}</b>
-        · Acumulado: <b class="${r.fichas_a_pagar_acumulado_centavos > 0 ? 'falta' : ''}">${reais(r.fichas_a_pagar_acumulado_centavos)}</b></p>
-      <p class="sutil">Só informativo.</p></div>
-    <div class="cartao"><label>Observação
-      <textarea rows="3" data-fech="observacao">${esc(campos.observacao)}</textarea></label></div>
-    <button class="primario grande" data-acao="salvar-fechamento">Salvar fechamento</button>
-    ${ex ? `<p class="sutil">Último fechamento por ${esc((ex.caixa_dinheiro || Object.values(ex.pontos)[0] || {}).responsavel)} em ${dataHora((ex.caixa_dinheiro || Object.values(ex.pontos)[0] || {}).fechado_em)}.</p>` : ''}`;
+    ${ex ? `<p class="alerta av">Este dia já foi fechado por ${esc(ultimo.responsavel)} em ${dataHora(ultimo.fechado_em)}. Salvar de novo substitui o fechamento (a versão anterior fica registrada).</p>` : ''}
+    ${blocoAparelhos(r, true) || '<p class="alerta av">Nenhum aparelho ativo.</p>'}
+    ${secaoPonto('P1', 2)}
+    ${secaoPonto('P2', 3)}
+    <section class="cartao">
+      <h3 class="passo"><i>4</i>Dinheiro (caixa único)</h3>
+      <div class="maq"><span class="forma-n">Fundo de troco<small>no início do dia</small></span>${campoFech('fundo', 'Fundo de troco')}<span></span>${erroFech('fundo')}</div>
+      <div class="linha"><span>Lançado no P1</span><span class="n">${reais(r.pontos.P1.por_forma.dinheiro)}</span></div>
+      <div class="linha"><span>Lançado no P2</span><span class="n">${reais(r.pontos.P2.por_forma.dinheiro)}</span></div>
+      <div class="linha"><b>Esperado no caixa</b><b class="n" id="din-esperado"></b></div>
+      <div class="maq"><span class="forma-n">Contado<small>no fim do dia</small></span>${campoFech('contado', 'Dinheiro contado')}<span class="dif" id="din-dif"></span>${erroFech('contado')}</div>
+    </section>
+    <section class="cartao">
+      <h3 class="passo"><i>5</i>Conferir e salvar</h3>
+      <div class="linha"><span>Fichas a pagar (P1, acumulado)</span><b class="n">${reais(r.fichas_a_pagar_acumulado_centavos)}</b></div>
+      <div class="linha"><span>Cancelamentos</span><b>${r.pontos.P1.cancelamentos.length + r.pontos.P2.cancelamentos.length}</b></div>
+      ${listaCancelamentos(r.pontos.P1.cancelamentos.concat(r.pontos.P2.cancelamentos))}
+      <label class="campo" style="margin-top:10px">Observação
+        <textarea rows="2" data-fech="observacao" placeholder="Ex.: diferença no P1 é Pix lançado como débito…">${esc(campos.observacao)}</textarea></label>
+    </section>
+    <button class="btn prim grande w100" data-acao="salvar-fechamento">Salvar fechamento de ${rotuloData(r.data).replace('Hoje, ', '')}</button>`;
   atualizarFechamentoUI();
 }
 
 function celulaDif(id, valor) {
   const el = $('#' + id);
   if (!el) return;
-  if (valor === null) { el.textContent = '—'; el.className = 'num'; return; }
-  el.textContent = reaisSinal(valor);
-  el.className = 'num ' + (valor === 0 ? 'certo' : 'falta');
+  if (valor === null) { el.textContent = '—'; el.className = 'dif'; return; }
+  el.textContent = valor === 0 ? 'ok' : reaisSinal(valor);
+  el.className = 'dif ' + (valor === 0 ? 'zero' : 'erro');
 }
 
 function atualizarFechamentoUI() {
@@ -1219,15 +1290,18 @@ function atualizarFechamentoUI() {
   ['P1', 'P2'].forEach((p) => {
     const app = r.pontos[p].por_forma;
     let somaMaq = 0, somaDif = 0, completo = true;
+    const difs = {};
     ['credito', 'debito', 'pix'].forEach((f) => {
       const m = valorCampo(p + '.' + f);
-      if (m === null) { completo = false; celulaDif(`dif-${p}-${f}`, null); return; }
+      if (m === null) { completo = false; difs[f] = null; celulaDif(`dif-${p}-${f}`, null); return; }
       somaMaq += m;
       somaDif += m - app[f];
-      celulaDif(`dif-${p}-${f}`, m - app[f]);
+      difs[f] = m - app[f];
+      celulaDif(`dif-${p}-${f}`, difs[f]);
     });
     $(`#maq-${p}-total`).textContent = completo ? reais(somaMaq) : '—';
     celulaDif(`dif-${p}-total`, completo ? somaDif : null);
+    $(`#dica-${p}`).hidden = !(difs.credito && difs.debito !== null && difs.credito + difs.debito === 0);
   });
   const fundo = valorCampo('fundo');
   const contado = valorCampo('contado');
@@ -1236,41 +1310,361 @@ function atualizarFechamentoUI() {
   celulaDif('din-dif', fundo === null || contado === null ? null : contado - fundo - lancado);
 }
 
-async function salvarFechamento(btn) {
-  const { resumo: r } = estado.admin.fech;
-  const faltando = [];
-  const pontos = ['P1', 'P2'].map((p) => {
-    const v = {};
-    ['credito', 'debito', 'pix'].forEach((f) => {
-      const x = valorCampo(p + '.' + f);
-      if (x === null) faltando.push(FORMAS[f] + ' ' + p);
-      v[f] = x;
-    });
-    return { ponto: p, credito_maquininha_centavos: v.credito, debito_maquininha_centavos: v.debito, pix_maquininha_centavos: v.pix };
+function salvarFechamento() {
+  const f = estado.admin.fech;
+  const r = f.resumo;
+  f.erros = {};
+  const chaves = ['P1.credito', 'P1.debito', 'P1.pix', 'P2.credito', 'P2.debito', 'P2.pix', 'fundo', 'contado'];
+  chaves.forEach((k) => {
+    if (valorCampo(k) === null) f.erros[k] = f.campos[k] ? 'Valor inválido. Use o formato 12,50.' : 'Preencha este valor (use 0 se não houve).';
   });
-  const fundo = valorCampo('fundo');
-  const contado = valorCampo('contado');
-  if (fundo === null) faltando.push('fundo de troco');
-  if (contado === null) faltando.push('dinheiro contado');
-  if (faltando.length) {
-    toast('Preencha (use 0 se não houve): ' + faltando.join(', '), 'erro');
+  if (Object.keys(f.erros).length) {
+    renderFechamento();
+    const primeiro = $('#admin-conteudo [aria-invalid="true"]');
+    if (primeiro) primeiro.focus();
     return;
   }
   const alertas = r.aparelhos.map((a) => alertaAparelho(a, r)).filter(Boolean);
-  if (alertas.length && !confirm('Atenção:\n\n' + alertas.join('\n') + '\n\nSalvar o fechamento mesmo assim?')) return;
-  btn.disabled = true;
+  if (alertas.length) {
+    confirmar({
+      titulo: 'Salvar mesmo assim?',
+      texto: alertas.map(esc).join('<br><br>'),
+      botao: 'Salvar fechamento',
+      perigo: false,
+      voltar: 'Voltar e conferir',
+      onOk: enviarFechamento
+    });
+  } else {
+    enviarFechamento();
+  }
+}
+
+async function enviarFechamento() {
+  const f = estado.admin.fech;
+  const r = f.resumo;
+  const btn = $('[data-acao="salvar-fechamento"]');
+  const pontos = ['P1', 'P2'].map((p) => ({
+    ponto: p,
+    credito_maquininha_centavos: valorCampo(p + '.credito'),
+    debito_maquininha_centavos: valorCampo(p + '.debito'),
+    pix_maquininha_centavos: valorCampo(p + '.pix')
+  }));
+  if (btn) { btn.disabled = true; btn.textContent = 'Salvando…'; }
   try {
     await apiAdmin('fechamento_salvar', {
       data: r.data,
       pontos,
-      dinheiro: { fundo_troco_centavos: fundo, dinheiro_contado_centavos: contado },
-      observacao: estado.admin.fech.campos.observacao || ''
+      dinheiro: { fundo_troco_centavos: valorCampo('fundo'), dinheiro_contado_centavos: valorCampo('contado') },
+      observacao: f.campos.observacao || ''
     });
-    toast('Fechamento de ' + dataBR(r.data) + ' salvo.', 'ok');
+    toast('Fechamento de ' + rotuloData(r.data).replace('Hoje, ', '') + ' salvo.', 'ok');
+    await carregarAbaAdmin(true);
+  } catch (e) {
+    if (e.codigo === 'sessao') return;
+    toast(e.message, 'erro');
+    if (btn) { btn.disabled = false; btn.textContent = 'Salvar fechamento'; }
+  }
+}
+
+/* ---------- Produtos ---------- */
+
+function opcoesCategoria(sel) {
+  return CATEGORIAS.map(([c, t]) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${t}</option>`).join('');
+}
+
+function linhaProduto(p, primeiro, ultimo) {
+  const sujos = estado.admin.sujos || {};
+  const mudou = sujos[p.id] !== undefined;
+  const l2 = mudou
+    ? `<p class="alerta av" style="padding:6px 10px">Antes: ${reais(p.preco_centavos)}</p>
+       <button class="btn peq" data-acao="preco-desfazer" data-id="${esc(p.id)}">Desfazer</button>
+       <button class="btn prim peq" data-acao="preco-salvar" data-id="${esc(p.id)}">Salvar</button>`
+    : `<button class="chave" role="switch" aria-checked="${p.ativo}" data-acao="produto-ativo" data-id="${esc(p.id)}">
+         <span class="trilho" aria-hidden="true"></span>${p.ativo ? 'Aparece na venda' : 'Fora da venda'}</button>
+       <button class="btn peq" data-acao="mover" data-id="${esc(p.id)}" data-dir="-1" ${primeiro ? 'disabled' : ''} aria-label="Subir ${esc(p.nome)}">Subir</button>
+       <button class="btn peq" data-acao="mover" data-id="${esc(p.id)}" data-dir="1" ${ultimo ? 'disabled' : ''} aria-label="Descer ${esc(p.nome)}">Descer</button>
+       <button class="btn peq" data-acao="produto-editar" data-id="${esc(p.id)}" aria-label="Editar ${esc(p.nome)}">Editar</button>`;
+  return `<div class="prod-adm ${mudou ? 'mudou' : ''} ${p.ativo ? '' : 'inativo'}" data-produto="${esc(p.id)}">
+    <div class="l1"><b>${esc(p.nome)}</b>
+      <label class="preco-rotulo">R$ <input class="preco-in" inputmode="decimal" autocomplete="off" data-preco="${esc(p.id)}"
+        value="${esc(mudou ? sujos[p.id] : centavosParaCampo(p.preco_centavos))}" aria-label="Preço de ${esc(p.nome)}"></label></div>
+    <div class="l2">${l2}</div>
+  </div>`;
+}
+
+function renderProdutos() {
+  const ps = estado.admin.produtos;
+  estado.admin.sujos = estado.admin.sujos || {};
+  $('#admin-conteudo').innerHTML = `
+    <button class="btn prim w100" data-acao="produto-novo">+ Novo produto</button>
+    <p class="sutil" style="margin:0">Mude o preço na própria linha e toque em Salvar. Produto “fora da venda” não aparece na tela de venda.</p>
+    ${CATEGORIAS.map(([cat, titulo]) => {
+      const lista = ps.filter((p) => p.categoria === cat);
+      if (!lista.length) return '';
+      return `<section class="cartao"><h3>${titulo}</h3>
+        ${lista.map((p, i) => linhaProduto(p, i === 0, i === lista.length - 1)).join('')}</section>`;
+    }).join('')}`;
+}
+
+function atualizarLinhaProduto(id) {
+  const ps = estado.admin.produtos;
+  const p = ps.find((x) => x.id === id);
+  const lista = ps.filter((x) => x.categoria === p.categoria);
+  const i = lista.indexOf(p);
+  const atual = document.querySelector(`[data-produto="${CSS.escape(id)}"]`);
+  const tmp = document.createElement('div');
+  tmp.innerHTML = linhaProduto(p, i === 0, i === lista.length - 1);
+  const nova = tmp.firstElementChild;
+  // Mantém o campo de preço (e o foco nele) e troca só o resto da linha.
+  atual.className = nova.className;
+  atual.querySelector('.l2').replaceWith(nova.querySelector('.l2'));
+}
+
+function precoDigitado(input) {
+  const id = input.dataset.preco;
+  const p = estado.admin.produtos.find((x) => x.id === id);
+  const sujos = estado.admin.sujos;
+  const eraSujo = sujos[id] !== undefined;
+  if (lerReais(input.value) === p.preco_centavos) delete sujos[id];
+  else sujos[id] = input.value;
+  input.removeAttribute('aria-invalid');
+  if (eraSujo !== (sujos[id] !== undefined)) atualizarLinhaProduto(id);
+}
+
+async function salvarProduto(produto, btn, rotuloBtn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Salvando…'; }
+  try {
+    await apiAdmin('produto_salvar', { produto });
+    toast('Produto salvo: ' + produto.nome, 'ok');
+    estado.ultimoCatalogo = 0;
+    if (produto.id) delete estado.admin.sujos[produto.id];
+    fecharFolha();
+    await carregarAbaAdmin(true);
+    return true;
+  } catch (e) {
+    if (e.codigo !== 'sessao') toast(e.message, 'erro');
+    if (btn) { btn.disabled = false; btn.textContent = rotuloBtn; }
+    return false;
+  }
+}
+
+function salvarPreco(id, btn) {
+  const p = estado.admin.produtos.find((x) => x.id === id);
+  const preco = lerReais(estado.admin.sujos[id]);
+  if (isNaN(preco)) {
+    const campo = document.querySelector(`[data-preco="${CSS.escape(id)}"]`);
+    campo.setAttribute('aria-invalid', 'true');
+    campo.focus();
+    toast('Preço inválido. Use o formato 6,00.', 'erro');
+    return;
+  }
+  salvarProduto(Object.assign({}, p, { preco_centavos: preco }), btn, 'Salvar');
+}
+
+function formProduto(id) {
+  const p = id ? estado.admin.produtos.find((x) => x.id === id) : null;
+  estado.folhaOk = null;
+  abrirFolha(`
+    <form data-form="produto" data-id="${p ? esc(p.id) : ''}" style="display:flex;flex-direction:column;gap:12px" novalidate>
+      <h2 id="folha-titulo">${p ? 'Editar ' + esc(p.nome) : 'Novo produto'}</h2>
+      <label class="campo">Nome <input name="nome" autocomplete="off" value="${p ? esc(p.nome) : ''}" placeholder="Ex.: Pão de queijo…"></label>
+      <label class="campo">Categoria <select name="categoria">${opcoesCategoria(p ? p.categoria : 'comida')}</select></label>
+      <label class="campo">Preço (R$) <input name="preco" inputmode="decimal" autocomplete="off" value="${p ? centavosParaCampo(p.preco_centavos) : ''}" placeholder="Ex.: 6,00…"></label>
+      <p class="erro-form" role="alert" hidden></p>
+      <button class="btn prim grande w100" type="submit">${p ? 'Salvar produto' : 'Criar produto'}</button>
+      <button class="btn w100" type="button" data-acao="fechar-folha">Voltar</button>
+    </form>`);
+}
+
+function enviarFormProduto(form) {
+  const erro = form.querySelector('.erro-form');
+  const nome = form.nome.value.trim();
+  const preco = lerReais(form.preco.value);
+  form.nome.removeAttribute('aria-invalid');
+  form.preco.removeAttribute('aria-invalid');
+  let msg = '';
+  if (!nome) { msg = 'Informe o nome do produto.'; form.nome.setAttribute('aria-invalid', 'true'); form.nome.focus(); }
+  else if (isNaN(preco)) { msg = 'Preço inválido. Use o formato 6,00.'; form.preco.setAttribute('aria-invalid', 'true'); form.preco.focus(); }
+  if (msg) { erro.textContent = msg; erro.hidden = false; return; }
+  const id = form.dataset.id;
+  const atual = id ? estado.admin.produtos.find((x) => x.id === id) : null;
+  const produto = atual
+    ? Object.assign({}, atual, { nome, categoria: form.categoria.value, preco_centavos: preco })
+    : { nome, categoria: form.categoria.value, preco_centavos: preco, ativo: true };
+  const btn = form.querySelector('button[type=submit]');
+  salvarProduto(produto, btn, btn.textContent);
+}
+
+function alternarAtivo(id, btn) {
+  const p = estado.admin.produtos.find((x) => x.id === id);
+  salvarProduto(Object.assign({}, p, { ativo: !p.ativo }), btn, btn.textContent);
+}
+
+async function moverProduto(id, dir) {
+  const ps = estado.admin.produtos.slice();
+  const p = ps.find((x) => x.id === id);
+  const mesmaCat = ps.filter((x) => x.categoria === p.categoria);
+  const vizinho = mesmaCat[mesmaCat.indexOf(p) + dir];
+  if (!vizinho) return;
+  const i = ps.indexOf(p), j = ps.indexOf(vizinho);
+  [ps[i], ps[j]] = [ps[j], ps[i]];
+  estado.admin.produtos = ps;
+  renderProdutos();
+  try {
+    await apiAdmin('produtos_ordenar', { ids: ps.map((x) => x.id) });
+    estado.ultimoCatalogo = 0;
     await carregarAbaAdmin(true);
   } catch (e) {
     if (e.codigo !== 'sessao') toast(e.message, 'erro');
+  }
+}
+
+/* ---------- Aparelhos ---------- */
+
+function renderAparelhos() {
+  const meu = LS.get('aparelho', null);
+  const lista = estado.admin.aparelhos.slice().sort((a, b) => (b.ativo - a.ativo) || a.id.localeCompare(b.id));
+  $('#admin-conteudo').innerHTML = `
+    ${lista.length ? '' : '<p class="vazio">Nenhum aparelho autorizado ainda.</p>'}
+    ${lista.map((a) => `
+      <div class="cartao" style="${a.ativo ? '' : 'opacity:.7'}">
+        <div class="linha" style="padding-top:0"><span><b style="font-size:18px">${esc(a.nome)}</b>
+          ${meu && meu.id === a.id ? ' <span class="tag ok">Este aparelho</span>' : ''}</span>
+          ${a.ativo ? `<span class="tag neutra">${esc(a.ponto)}</span>` : '<span class="tag cancelada">Revogado</span>'}</div>
+        <div class="sutil">${a.ativo ? `Último envio: ${dataHora(a.ultima_sincronizacao)} · ${a.pendentes} venda(s) pendente(s)` : 'Não consegue mais enviar vendas.'}</div>
+        ${a.ativo ? `<button class="btn contorno-perigo" style="margin-top:10px" data-acao="revogar" data-id="${esc(a.id)}" data-nome="${esc(a.nome)}">Revogar acesso…</button>` : ''}
+      </div>`).join('')}
+    <button class="btn w100" data-acao="autorizar-este">${meu ? 'Autorizar este aparelho de novo' : 'Autorizar este aparelho'}</button>`;
+}
+
+function revogarAparelho(id, nome) {
+  confirmar({
+    titulo: 'Revogar o acesso do ' + nome + '?',
+    texto: 'Ele não conseguirá mais enviar vendas. Para voltar a usá-lo, será preciso autorizá-lo de novo.',
+    botao: 'Revogar ' + nome,
+    onOk: async () => {
+      try {
+        await apiAdmin('aparelho_revogar', { id });
+        toast('Acesso do ' + nome + ' revogado.', 'ok');
+        await carregarAbaAdmin(true);
+      } catch (e) {
+        if (e.codigo !== 'sessao') toast(e.message, 'erro');
+      }
+    }
+  });
+}
+
+/* ---------- Administradores ---------- */
+
+function renderAdmins() {
+  const eu = estado.sessao.usuario.toLowerCase();
+  $('#admin-conteudo').innerHTML = `
+    <section class="cartao">
+      <h3>Administradores</h3>
+      ${estado.admin.admins.map((a) => {
+        const voce = a.usuario.toLowerCase() === eu;
+        return `<div class="linha" style="flex-wrap:wrap">
+          <span style="flex:1;min-width:120px"><b style="${a.ativo ? '' : 'color:var(--tx2)'}">${esc(a.usuario)}</b>
+            ${voce ? '<span class="sutil">(você)</span>' : ''} ${a.ativo ? '' : '<span class="tag cancelada">Desativado</span>'}</span>
+          ${voce ? '<span class="tag ok">Ativo</span>' : (a.ativo
+            ? `<button class="btn peq" data-acao="admin-senha" data-usuario="${esc(a.usuario)}">Redefinir senha…</button>
+               <button class="btn peq contorno-perigo" data-acao="admin-desativar" data-usuario="${esc(a.usuario)}">Desativar…</button>`
+            : `<button class="btn peq" data-acao="admin-reativar" data-usuario="${esc(a.usuario)}">Reativar</button>`)}
+        </div>`;
+      }).join('')}
+    </section>
+    <form class="cartao" data-form="admin-novo" style="display:flex;flex-direction:column;gap:10px" novalidate>
+      <h3 style="margin:0">Novo administrador</h3>
+      <label class="campo">Usuário <input name="usuario" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Ex.: joana…"></label>
+      <label class="campo">Senha (mínimo 6 caracteres) <input name="senha" type="password" autocomplete="new-password"></label>
+      <p class="erro-form" role="alert" hidden></p>
+      <button class="btn prim w100" type="submit">Criar administrador</button>
+    </form>
+    <form class="cartao" data-form="trocar-senha" style="display:flex;flex-direction:column;gap:10px" novalidate>
+      <h3 style="margin:0">Trocar minha senha</h3>
+      <label class="campo">Senha atual <input name="atual" type="password" autocomplete="current-password"></label>
+      <label class="campo">Senha nova (mínimo 6 caracteres) <input name="nova" type="password" autocomplete="new-password"></label>
+      <p class="erro-form" role="alert" hidden></p>
+      <button class="btn prim w100" type="submit">Trocar senha</button>
+    </form>`;
+}
+
+function erroNoForm(form, msg, campo) {
+  const erro = form.querySelector('.erro-form');
+  erro.textContent = msg;
+  erro.hidden = false;
+  if (campo) { campo.setAttribute('aria-invalid', 'true'); campo.focus(); }
+}
+
+async function enviarForm(form, acao, dados, okMsg) {
+  const btn = form.querySelector('button[type=submit]');
+  const rotulo = btn.textContent;
+  form.querySelector('.erro-form').hidden = true;
+  form.querySelectorAll('[aria-invalid]').forEach((i) => i.removeAttribute('aria-invalid'));
+  btn.disabled = true;
+  btn.textContent = 'Salvando…';
+  try {
+    await apiAdmin(acao, dados);
+    toast(okMsg, 'ok');
+    return true;
+  } catch (e) {
+    if (e.codigo !== 'sessao') erroNoForm(form, e.message);
     btn.disabled = false;
+    btn.textContent = rotulo;
+    return false;
+  }
+}
+
+async function criarAdmin(form) {
+  const usuario = form.usuario.value.trim();
+  const senha = form.senha.value;
+  if (!usuario) return erroNoForm(form, 'Informe o usuário.', form.usuario);
+  if ((estado.admin.admins || []).some((a) => a.usuario.toLowerCase() === usuario.toLowerCase())) {
+    return erroNoForm(form, 'Esse usuário já existe. Para trocar a senha dele, use “Redefinir senha…” na lista.', form.usuario);
+  }
+  if (senha.length < 6) return erroNoForm(form, 'A senha precisa ter pelo menos 6 caracteres.', form.senha);
+  if (await enviarForm(form, 'admin_salvar', { usuario, senha, ativo: true }, 'Administrador ' + usuario + ' criado.')) {
+    await carregarAbaAdmin(true);
+  }
+}
+
+async function trocarSenha(form) {
+  if (!form.atual.value) return erroNoForm(form, 'Informe a senha atual.', form.atual);
+  if (form.nova.value.length < 6) return erroNoForm(form, 'A senha nova precisa ter pelo menos 6 caracteres.', form.nova);
+  if (await enviarForm(form, 'trocar_senha', { senha_atual: form.atual.value, senha_nova: form.nova.value }, 'Senha trocada.')) {
+    form.reset();
+    form.querySelector('button[type=submit]').disabled = false;
+    form.querySelector('button[type=submit]').textContent = 'Trocar senha';
+  }
+}
+
+function formRedefinirSenha(usuario) {
+  estado.folhaOk = null;
+  abrirFolha(`
+    <form data-form="redefinir" data-usuario="${esc(usuario)}" style="display:flex;flex-direction:column;gap:12px" novalidate>
+      <h2 id="folha-titulo">Nova senha para ${esc(usuario)}</h2>
+      <label class="campo">Senha nova (mínimo 6 caracteres) <input name="senha" type="password" autocomplete="new-password"></label>
+      <p class="erro-form" role="alert" hidden></p>
+      <button class="btn prim grande w100" type="submit">Salvar senha</button>
+      <button class="btn w100" type="button" data-acao="fechar-folha">Voltar</button>
+    </form>`);
+}
+
+async function redefinirSenha(form) {
+  const usuario = form.dataset.usuario;
+  if (form.senha.value.length < 6) return erroNoForm(form, 'A senha precisa ter pelo menos 6 caracteres.', form.senha);
+  if (await enviarForm(form, 'admin_salvar', { usuario, senha: form.senha.value, ativo: true }, 'Senha de ' + usuario + ' redefinida.')) {
+    fecharFolha();
+  }
+}
+
+async function mudarAtivoAdmin(usuario, ativo) {
+  try {
+    await apiAdmin('admin_salvar', { usuario, ativo });
+    toast(usuario + (ativo ? ' reativado.' : ' desativado.'), 'ok');
+    await carregarAbaAdmin(true);
+  } catch (e) {
+    if (e.codigo !== 'sessao') toast(e.message, 'erro');
   }
 }
 
@@ -1289,27 +1683,44 @@ const ACOES = {
   },
   'ir-config': () => mostrar('config'),
   'ir-admin': () => mostrar('admin'),
-  'ir-venda': () => {
+  'ir-venda': () => sairComCuidado(() => {
     if (!LS.get('aparelho', null)) mostrar('config');
     else if (!estado.operador) mostrar('turno');
     else mostrar('venda');
+  }),
+  menu: () => {
+    estado.folhaOk = null;
+    abrirFolha(`
+      <h2 id="folha-titulo">Menu</h2>
+      <div class="menu-lista">
+        <button class="btn grande w100" data-acao="menu-turno">Trocar atendente</button>
+        <button class="btn grande w100" data-acao="menu-admin">Administração</button>
+        <button class="btn w100" data-acao="fechar-folha">Fechar</button>
+      </div>`);
   },
-  'escolher-ponto': (el) => {
-    const nome = $('#tela-autorizar [name=nome]');
-    const nomeAtual = nome ? nome.value : '';
-    estado.pontoEscolhido = el.dataset.ponto;
-    renderAutorizar();
-    const novo = $('#tela-autorizar [name=nome]');
-    if (nomeAtual && !/^Celular P[12]$/.test(nomeAtual)) novo.value = nomeAtual;
+  'menu-turno': () => { fecharFolha(); mostrar('turno'); },
+  'menu-admin': () => { fecharFolha(); ACOES['abrir-admin'](); },
+  'fechar-folha': () => fecharFolha(),
+  'folha-ok': () => { const f = estado.folhaOk; fecharFolha(); if (f) f(); },
+  'toast-acao': () => {
+    const f = estado.toastAcao;
+    estado.toastAcao = null;
+    $('#toast').hidden = true;
+    if (f) f();
   },
-  'trocar-operador': () => mostrar('turno'),
+  'operador-recente': (el) => comecarTurno(el.dataset.nome),
   sincronizar: () => { estado.ultimoCatalogo = 0; sincronizar(true); },
   modo: (el) => { estado.modo = el.dataset.modo; renderVenda(); },
   adicionar: (el) => adicionar(el.dataset.id),
   remover: (el) => remover(el.dataset.id),
-  limpar: () => { estado.carrinho = []; atualizarCarrinhoUI(); },
+  limpar: () => limparPedido(),
   pagamento: () => { if (estado.carrinho.length) { estado.forma = null; estado.entregue = ''; mostrar('pagamento'); } },
-  forma: (el) => { estado.forma = el.dataset.forma; renderPagamento(); if (estado.forma === 'dinheiro') { const c = $('#campo-entregue'); if (c) c.focus(); } },
+  forma: (el) => {
+    estado.forma = el.dataset.forma;
+    renderPagamento();
+    const sel = $('#tela-pagamento .forma.sel');
+    if (sel) sel.focus();
+  },
   entregue: (el) => {
     estado.entregue = centavosParaCampo(Number(el.dataset.valor));
     $('#campo-entregue').value = estado.entregue;
@@ -1319,21 +1730,51 @@ const ACOES = {
   'nova-venda': () => { estado.modo = 'normal'; mostrar('venda'); },
   historico: () => mostrar('historico'),
   cancelar: (el) => pedirCancelamento(el.dataset.id),
-  logout: async () => {
+  logout: () => sairComCuidado(async () => {
     try { await api('logout', {}, { sessao: estado.sessao && estado.sessao.sessao }); } catch (e) { /* ignora */ }
     estado.sessao = null;
     gravarSessao(null);
-    estado.admin = { produtos: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null };
-    ACOES['ir-venda']();
+    estado.admin = { produtos: null, aparelhos: null, admins: null, resumo: null, dataResumo: null, fech: null, dataFech: null, sujos: {} };
+    if (!LS.get('aparelho', null)) mostrar('config');
+    else if (!estado.operador) mostrar('turno');
+    else mostrar('venda');
+  }),
+  aba: (el) => sairComCuidado(() => { estado.abaAdmin = el.dataset.aba; renderAdmin(); }),
+  'recarregar-aba': () => { carregando(); carregarAbaAdmin(true); },
+  dia: (el) => {
+    const qual = el.dataset.qual === 'resumo' ? 'dataResumo' : 'dataFech';
+    const nova = somarDias(estado.admin[qual] || hoje(), Number(el.dataset.delta));
+    if (nova > hoje()) return;
+    estado.admin[qual] = nova;
+    carregando();
+    carregarAbaAdmin(true);
   },
-  aba: (el) => { estado.abaAdmin = el.dataset.aba; renderAdmin(); },
-  'recarregar-aba': () => { $('#admin-conteudo').innerHTML = '<p class="sutil">Carregando…</p>'; carregarAbaAdmin(true); },
-  'produto-salvar': (el) => salvarProduto(el.dataset.id),
+  'salvar-fechamento': () => salvarFechamento(),
+  'produto-novo': () => formProduto(null),
+  'produto-editar': (el) => formProduto(el.dataset.id),
+  'produto-ativo': (el) => alternarAtivo(el.dataset.id, el),
+  'preco-salvar': (el) => salvarPreco(el.dataset.id, el),
+  'preco-desfazer': (el) => {
+    const id = el.dataset.id;
+    delete estado.admin.sujos[id];
+    const p = estado.admin.produtos.find((x) => x.id === id);
+    document.querySelector(`[data-preco="${CSS.escape(id)}"]`).value = centavosParaCampo(p.preco_centavos);
+    atualizarLinhaProduto(id);
+  },
   mover: (el) => moverProduto(el.dataset.id, Number(el.dataset.dir)),
-  'autorizar-este': () => { estado.aposLogin = 'configurar'; mostrar('autorizar'); },
+  'autorizar-este': () => { estado.aposLogin = 'admin'; estado.pontoEscolhido = null; mostrar('autorizar'); },
   revogar: (el) => revogarAparelho(el.dataset.id, el.dataset.nome),
-  'admin-ativo': (el) => mudarAtivoAdmin(el.dataset.usuario, el.dataset.ativo === '1'),
-  'salvar-fechamento': (el) => salvarFechamento(el)
+  'admin-senha': (el) => formRedefinirSenha(el.dataset.usuario),
+  'admin-desativar': (el) => {
+    const u = el.dataset.usuario;
+    confirmar({
+      titulo: 'Desativar ' + u + '?',
+      texto: 'Essa pessoa não conseguirá mais entrar na administração. Dá para reativar depois.',
+      botao: 'Desativar ' + u,
+      onOk: () => mudarAtivoAdmin(u, false)
+    });
+  },
+  'admin-reativar': (el) => mudarAtivoAdmin(el.dataset.usuario, true)
 };
 
 document.addEventListener('click', (e) => {
@@ -1346,18 +1787,24 @@ document.addEventListener('click', (e) => {
 document.addEventListener('submit', (e) => {
   const form = e.target;
   const tipo = form.dataset.form;
-  if (!tipo) return; // o <dialog> usa o comportamento padrão
+  if (!tipo) return;
   e.preventDefault();
   if (tipo === 'login') enviarLogin(form);
   else if (tipo === 'autorizar') enviarAutorizar(form);
   else if (tipo === 'turno') {
-    estado.operador = form.nome.value.trim();
-    if (!estado.operador) return;
-    try { LS.set('operador', estado.operador); } catch (err) { /* ignora */ }
-    mostrar('venda');
-  } else if (tipo === 'produto-novo') criarProduto(form);
-  else if (tipo === 'admin-novo') salvarAdmin(form);
+    const nome = form.nome.value.trim();
+    if (!nome) {
+      $('#erro-turno').hidden = false;
+      form.nome.setAttribute('aria-invalid', 'true');
+      form.nome.focus();
+      return;
+    }
+    comecarTurno(nome);
+  } else if (tipo === 'cancelar') enviarCancelamento(form);
+  else if (tipo === 'produto') enviarFormProduto(form);
+  else if (tipo === 'admin-novo') criarAdmin(form);
   else if (tipo === 'trocar-senha') trocarSenha(form);
+  else if (tipo === 'redefinir') redefinirSenha(form);
 });
 
 document.addEventListener('input', (e) => {
@@ -1366,15 +1813,45 @@ document.addEventListener('input', (e) => {
     estado.entregue = el.value;
     atualizarPagamentoUI();
   } else if (el.dataset.fech) {
-    estado.admin.fech.campos[el.dataset.fech] = el.value;
+    const f = estado.admin.fech;
+    f.campos[el.dataset.fech] = el.value;
+    if (f.erros[el.dataset.fech]) {
+      delete f.erros[el.dataset.fech];
+      el.removeAttribute('aria-invalid');
+      const msg = document.getElementById('erro-' + el.dataset.fech.replace('.', '-'));
+      if (msg) msg.remove();
+    }
     if (el.dataset.fech !== 'observacao') atualizarFechamentoUI();
+  } else if (el.dataset.preco) {
+    precoDigitado(el);
+  } else if (el.closest('form[data-form="cancelar"]')) {
+    atualizarFormCancelar(el.closest('form'));
   }
 });
 
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.dataset.data === 'resumo') { estado.admin.dataResumo = el.value || hoje(); carregarAbaAdmin(true); }
-  if (el.dataset.data === 'fechamento') { estado.admin.dataFech = el.value || hoje(); carregarAbaAdmin(true); }
+  if (el.dataset.data === 'resumo' || el.dataset.data === 'fechamento') {
+    const qual = el.dataset.data === 'resumo' ? 'dataResumo' : 'dataFech';
+    estado.admin[qual] = el.value && el.value <= hoje() ? el.value : hoje();
+    carregando();
+    carregarAbaAdmin(true);
+  } else if (el.name === 'ponto' && el.closest('#form-autorizar')) {
+    estado.pontoEscolhido = el.value;
+    const nome = $('#form-autorizar [name=nome]');
+    if (!nome.value || /^Celular P[12]$/.test(nome.value)) nome.value = 'Celular ' + el.value;
+    const fila = LS.get('fila_vendas', []);
+    $('#tela-autorizar .rodape button').disabled = fila.length > 0;
+  } else if (el.closest('form[data-form="cancelar"]')) {
+    atualizarFormCancelar(el.closest('form'));
+  }
+});
+
+// Toque fora da folha (no fundo escuro) fecha a folha.
+$('#folha').addEventListener('click', (e) => { if (e.target === e.currentTarget) fecharFolha(); });
+
+window.addEventListener('beforeunload', (e) => {
+  if (estado.tela === 'admin' && precosNaoSalvos()) { e.preventDefault(); e.returnValue = ''; }
 });
 
 window.addEventListener('online', () => sincronizar(true));

@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#9a3412">
-  <title>Cantina</title>
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#162323" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <title>Cantina Casa de Maria</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icones/icone-192.png">
   <link rel="apple-touch-icon" href="icones/icone-192.png">
@@ -22,20 +24,12 @@
   <section id="tela-historico" class="tela" hidden></section>
   <section id="tela-admin" class="tela" hidden></section>
 
-  <dialog id="dlg-cancelar">
-    <form method="dialog" class="dialogo">
-      <h2>Cancelar venda <span id="dlg-cancelar-num"></span></h2>
-      <label>Motivo (obrigatório)
-        <textarea id="dlg-cancelar-motivo" rows="3" maxlength="200" required></textarea>
-      </label>
-      <div class="linha-botoes">
-        <button type="submit" value="voltar" class="secundario">Voltar</button>
-        <button type="submit" value="ok" class="perigo">Cancelar venda</button>
-      </div>
-    </form>
+  <!-- Folha que sobe de baixo: menu, confirmações e formulários curtos. -->
+  <dialog id="folha" class="folha" aria-labelledby="folha-titulo">
+    <div class="folha-conteudo" id="folha-conteudo"></div>
   </dialog>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="config.js"></script>
   <script src="app.js"></script>
