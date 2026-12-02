@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Croqui V3 — Reservas com nome</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#E9EEEE;color:#102222;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body.escuro-pagina{background:#071010;color:#E6F2F1}
+.pagina{max-width:2200px;margin:0 auto;padding:24px 16px 64px}
+.pagina>header{display:flex;flex-wrap:wrap;align-items:center;gap:16px;margin-bottom:8px}
+.pagina>header h1{margin:0;font-size:28px;flex:1}
+.pagina>header p{margin:4px 0 0;font-size:16px;opacity:.8}
+.alternar{min-height:48px;border-radius:12px;border:2px solid #00726D;background:#00726D;color:#fff;font:inherit;font-weight:700;padding:0 18px;cursor:pointer}
+.grupo>h2{font-size:22px;margin:40px 0 14px;padding-bottom:8px;border-bottom:3px solid #04A09B}
+.faixa{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+figure.tela{margin:0;width:390px;display:flex;flex-direction:column;gap:10px}
+figcaption{font-size:14px;line-height:1.45}
+figcaption b{font-size:16px;display:block;margin-bottom:4px}
+figcaption ul{margin:0;padding-left:18px}
+
+/* ===== Tokens do app ===== */
+.app{--bg:#F4F8F8;--sf:#FFFFFF;--sf2:#D5EEEE;--tx:#102222;--tx2:#4A5D5D;--borda:#C5D9D9;--marca:#04A09B;--prim:#00726D;--primtx:#FFFFFF;--perigo:#B42318;--perigotx:#FFFFFF;--perigocl:#FDECEA;--ok:#1B6E37;--okcl:#E3F4E8;--aviso:#8A4B00;--avisocl:#FFF3D6;--ficha:#B54708;--fichatx:#FFFFFF;--fichacl:#FFF1E3;--resg:#6D28D9;--resgtx:#FFFFFF;--resgcl:#F2EBFF;--sombra:rgba(0,0,0,.08);
+  width:390px;height:844px;border-radius:28px;border:8px solid #1A2222;background:var(--bg);color:var(--tx);font-size:17px;line-height:1.35;display:flex;flex-direction:column;position:relative;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+.app.alta{height:auto}
+.app.escuro, body.escuro-pagina .app{--bg:#0E1717;--sf:#162323;--sf2:#1D3434;--tx:#E6F2F1;--tx2:#A9C0BF;--borda:#2F4848;--marca:#2BB8B2;--prim:#3CC9C2;--primtx:#04201F;--perigo:#FF8A80;--perigotx:#2A0906;--perigocl:#3A1714;--ok:#6EE79A;--okcl:#12301E;--aviso:#FCC65A;--avisocl:#33270C;--ficha:#FBA94C;--fichatx:#2B1600;--fichacl:#33220F;--resg:#C4B0FF;--resgtx:#1A0F33;--resgcl:#271E40;--sombra:rgba(0,0,0,.4)}
+:where(.app) :where(button,input,textarea,select){font-family:inherit;font-size:inherit;line-height:inherit;color:inherit}
+.app h1,.app h2,.app h3{text-wrap:balance}
+
+/* cabeçalhos */
+.cab{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--sf);border-bottom:1px solid var(--borda)}
+.quem{flex:1;min-width:0}
+.quem b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cab .btn{padding:0 10px;font-size:15px}
+.quem span{font-size:14px;color:var(--tx2)}
+.topo{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--sf);border-bottom:1px solid var(--borda)}
+.topo h1{flex:1;margin:0;font-size:20px;min-width:0}
+
+/* botões */
+.btn{min-height:48px;border-radius:12px;border:2px solid var(--borda);background:var(--sf);font-weight:700;padding:0 14px;font-size:16px;cursor:pointer;white-space:nowrap}
+.btn.prim{background:var(--prim);border-color:var(--prim);color:var(--primtx)}
+.btn.perigo{background:var(--perigo);border-color:var(--perigo);color:var(--perigotx)}
+.btn.contorno-perigo{border-color:var(--perigo);color:var(--perigo);background:transparent}
+.btn.grande{min-height:64px;font-size:20px}
+.w100{width:100%}
+.link{background:none;border:0;color:var(--prim);font-weight:700;text-decoration:underline;min-height:44px;padding:0 6px}
+
+/* status de envio */
+.status{display:flex;align-items:center;gap:8px;padding:8px 14px;font-size:15px;font-weight:600}
+.status.ok{background:var(--okcl);color:var(--ok)}
+.status.pend{background:var(--avisocl);color:var(--aviso)}
+.status .link{margin-left:auto;color:inherit}
+
+/* modos */
+.modos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:10px 12px;background:var(--sf);border-bottom:1px solid var(--borda)}
+.modo{min-height:56px;border-radius:12px;border:2px solid var(--borda);background:var(--bg);font-weight:800;font-size:15px;line-height:1.15}
+.modo.normal.sel{background:var(--prim);border-color:var(--prim);color:var(--primtx)}
+.modo.ficha{color:var(--ficha);border-color:var(--ficha);background:var(--sf)}
+.modo.ficha.sel{background:var(--ficha);color:var(--fichatx)}
+.modo.resg{color:var(--resg);border-color:var(--resg);background:var(--sf)}
+.modo.resg.sel{background:var(--resg);color:var(--resgtx)}
+.aviso-modo{padding:10px 14px;font-weight:800;font-size:16px}
+.aviso-modo.ficha{background:var(--ficha);color:var(--fichatx)}
+.aviso-modo.resg{background:var(--resg);color:var(--resgtx)}
+
+/* produtos */
+.lista{flex:1;overflow:hidden;padding:0 12px}
+.lista.ficha{background:var(--fichacl)}
+.cat{margin:14px 0 8px;font-size:14px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--tx2)}
+.grade{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.prod{min-height:96px;border-radius:14px;border:2px solid var(--borda);background:var(--sf);display:flex;flex-direction:column}
+.toque{flex:1;min-width:0;border:0;background:none;text-align:left;padding:12px;display:flex;flex-direction:column;justify-content:space-between;gap:6px;cursor:pointer}
+.nome{font-weight:800;font-size:18px;line-height:1.2;hyphens:auto}
+.preco{color:var(--tx2);font-variant-numeric:tabular-nums}
+.prod.sel{border-color:var(--prim);background:var(--sf2)}
+.lado{display:flex;flex-direction:row-reverse;align-items:center;justify-content:space-between;padding:0 8px 8px}
+.qtd::after{content:" no pedido";font-weight:600;font-size:14px;margin-left:4px}
+.qtd{padding:0 12px;white-space:nowrap}
+.qtd{min-width:36px;height:36px;border-radius:18px;background:var(--prim);color:var(--primtx);font-weight:800;display:flex;align-items:center;justify-content:center}
+.menos{width:48px;height:48px;border-radius:12px;border:2px solid var(--prim);background:var(--sf);color:var(--prim);font-size:26px;font-weight:800;line-height:1}
+
+/* barra do pedido */
+.barra{background:var(--sf);border-top:2px solid var(--borda);padding:8px 14px 14px;box-shadow:0 -6px 16px var(--sombra)}
+.resumo{display:flex;align-items:center;gap:8px;font-size:15px;color:var(--tx2);min-height:44px}
+.resumo span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.linha-total{display:flex;align-items:center;gap:12px}
+.valor{flex:1;min-width:0}
+.valor small{display:block;font-size:14px;color:var(--tx2)}
+.valor b{font-size:34px;line-height:1.05;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* conteúdo genérico */
+.corpo{flex:1;padding:14px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.app.alta .corpo{overflow:visible}
+.cartao{background:var(--sf);border:1px solid var(--borda);border-radius:14px;padding:14px}
+.cartao h3{margin:0 0 8px;font-size:18px}
+.linha{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0}
+.linha+.linha{border-top:1px dashed var(--borda)}
+.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+.rotulo{font-size:14px;color:var(--tx2);font-weight:600}
+.sutil{font-size:14px;color:var(--tx2)}
+.total-g{font-size:44px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums;line-height:1.1}
+.pergunta{margin:4px 0 0;font-size:18px}
+.formas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.forma{min-height:68px;border-radius:14px;border:2px solid var(--borda);background:var(--sf);font-size:20px;font-weight:800}
+.forma.sel{background:var(--prim);border-color:var(--prim);color:var(--primtx)}
+.campo{display:block;font-weight:700;font-size:15px}
+.campo input,.campo textarea,.campo select{display:block;width:100%;min-height:56px;margin-top:6px;border:2px solid var(--borda);border-radius:12px;background:var(--sf);padding:8px 12px;font-size:18px;font-weight:400}
+.dinheiro input{font-size:30px;text-align:right;font-weight:800}
+.atalhos{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.atalho{min-height:52px;border-radius:12px;border:2px solid var(--borda);background:var(--sf);font-weight:800;white-space:nowrap}
+.troco{border-radius:14px;background:var(--okcl);color:var(--ok);padding:10px;text-align:center;font-weight:700}
+.troco b{display:block;font-size:40px;font-variant-numeric:tabular-nums;line-height:1.1}
+.rodape{padding:12px 14px 16px;background:var(--sf);border-top:1px solid var(--borda)}
+.tag{display:inline-block;padding:3px 8px;border-radius:6px;font-size:13px;font-weight:800}
+.tag.ok{background:var(--okcl);color:var(--ok)}
+.tag.pend{background:var(--avisocl);color:var(--aviso)}
+.tag.ficha{background:var(--fichacl);color:var(--ficha)}
+.tag.resg{background:var(--resgcl);color:var(--resg)}
+.tag.canc{background:var(--perigocl);color:var(--perigo)}
+.alerta{border-radius:12px;padding:10px 12px;font-size:15px}
+.alerta.av{background:var(--avisocl);color:var(--aviso)}
+.alerta.ok{background:var(--okcl);color:var(--ok)}
+.alerta.info{background:var(--sf2);color:var(--tx)}
+.centro{flex:1;display:flex;flex-direction:column;justify-content:center;gap:14px;padding:24px}
+.marca-grande{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.marca-grande h1{margin:0;font-size:24px}
+
+/* confirmado */
+.ok-circulo{width:72px;height:72px;border-radius:36px;background:var(--prim);color:var(--primtx);display:flex;align-items:center;justify-content:center;margin:0 auto}
+.num-pedido{font-size:64px;font-weight:900;text-align:center;line-height:1;letter-spacing:.02em}
+.itens-g{list-style:none;margin:0;padding:0;font-size:26px;font-weight:700}
+.itens-g li{padding:6px 0;border-bottom:1px solid var(--borda)}
+
+/* histórico */
+.venda{background:var(--sf);border:1px solid var(--borda);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:6px}
+.venda .l1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.venda .l1 b.n{margin-left:auto;font-size:18px}
+.venda.cancelada .itens,.venda.cancelada .l1 b.n{text-decoration:line-through;color:var(--tx2)}
+
+/* folha de cancelamento */
+.veu{position:absolute;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:flex-end}
+.folha{background:var(--sf);width:100%;border-radius:20px 20px 0 0;padding:18px 16px 20px;display:flex;flex-direction:column;gap:12px;overscroll-behavior:contain}
+.folha h2{margin:0;font-size:22px}
+.opcoes{display:flex;flex-direction:column;gap:8px}
+.opcao{display:flex;align-items:center;gap:12px;min-height:52px;border:2px solid var(--borda);border-radius:12px;padding:0 12px;font-weight:700;cursor:pointer}
+.opcao input{width:22px;height:22px;margin:0;accent-color:var(--prim)}
+.opcao.sel{border-color:var(--prim);background:var(--sf2)}
+
+/* admin */
+.abas{display:flex;gap:6px;padding:8px 12px;overflow:hidden;background:var(--sf);border-bottom:1px solid var(--borda)}
+.aba{min-height:48px;border-radius:999px;border:2px solid var(--borda);background:var(--sf);font-weight:700;padding:0 14px;white-space:nowrap;font-size:15px}
+.aba.sel{background:var(--tx);border-color:var(--tx);color:var(--bg)}
+.seletor-data{display:flex;gap:8px;align-items:center}
+.seletor-data .data{flex:1;text-align:center;font-weight:800;font-size:18px}
+.passo{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:800;margin:0 0 10px}
+.passo i{font-style:normal;width:32px;height:32px;border-radius:16px;background:var(--prim);color:var(--primtx);display:flex;align-items:center;justify-content:center;font-size:16px;flex:none}
+.maq{display:grid;grid-template-columns:1fr 112px 92px;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--borda)}
+.maq .forma-n{font-weight:800}
+.maq .forma-n small{display:block;font-weight:500;color:var(--tx2);font-size:13px}
+.maq input{width:100%;min-height:48px;border:2px solid var(--borda);border-radius:10px;background:var(--sf);text-align:right;padding:4px 8px;font-size:17px;font-variant-numeric:tabular-nums}
+.maq.soma{border-bottom:0;font-weight:800}
+.dif{font-weight:800;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:15px}
+.dif.zero{color:var(--ok)}
+.dif.erro{color:var(--perigo)}
+.tabela{width:100%;border-collapse:collapse;font-size:16px}
+.tabela td,.tabela th{padding:8px 4px;border-bottom:1px solid var(--borda);text-align:left}
+.tabela .n{text-align:right}
+.tabela tr.soma td{font-weight:800;border-top:2px solid var(--tx);border-bottom:0}
+.destaque{font-size:36px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+.dupla{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.prod-adm{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-bottom:1px solid var(--borda)}
+.prod-adm .l1{display:flex;align-items:center;gap:8px}
+.prod-adm .l1 b{flex:1;font-size:18px;min-width:0}
+.preco-in{width:116px;min-height:48px;border:2px solid var(--borda);border-radius:10px;background:var(--sf);text-align:right;padding:4px 8px;font-size:18px;font-weight:700}
+.prod-adm.mudou{background:var(--sf2);margin:0 -14px;padding:12px 14px;border-radius:10px}
+.prod-adm .l2{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:center}
+.prod-adm .l2>.chave,.prod-adm .l2>.alerta{grid-column:1/-1}
+.prod-adm .l2>.btn.prim{grid-column:span 2}
+.chave{display:flex;align-items:center;gap:8px;min-height:48px;font-weight:700;flex:1}
+.chave .trilho{width:52px;height:30px;border-radius:15px;background:var(--prim);position:relative;flex:none}
+.chave .trilho::after{content:"";position:absolute;top:3px;right:3px;width:24px;height:24px;border-radius:12px;background:var(--primtx)}
+.chave.off .trilho{background:var(--borda)}
+.chave.off .trilho::after{right:auto;left:3px;background:var(--sf)}
+.btn.peq{min-height:48px;padding:0 10px;font-size:15px}
+.ponto-op{display:flex;align-items:center;gap:12px;min-height:72px;border:2px solid var(--borda);border-radius:14px;padding:0 14px;background:var(--sf)}
+.ponto-op input{width:24px;height:24px;accent-color:var(--prim)}
+.ponto-op b{font-size:22px}
+.ponto-op.sel{border-color:var(--prim);background:var(--sf2)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* ===== Peças novas do V3 ===== */
+.res{background:var(--sf);border:2px solid var(--borda);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;text-align:left;width:100%;cursor:pointer}
+.res .l{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.res .quem-res{font-size:21px;font-weight:800;flex:1;min-width:0}
+.res .itens-res{font-size:17px;font-weight:600}
+.res.apagar{border-color:var(--aviso)}
+.res.sel{border-color:var(--resg);background:var(--resgcl)}
+.contagem{display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:700;color:var(--tx2)}
+.regras{background:#fff;border-radius:14px;padding:18px 22px;max-width:1180px;margin:18px 0 6px;box-shadow:0 2px 10px rgba(0,0,0,.06)}
+body.escuro-pagina .regras{background:#122020}
+.regras h2{margin:0 0 10px;font-size:20px}
+.regras table{border-collapse:collapse;width:100%;font-size:15px}
+.regras td,.regras th{padding:8px 10px;border-bottom:1px solid #C5D9D9;text-align:left;vertical-align:top}
+.regras th{font-size:14px;opacity:.75}
+.selo{display:inline-block;padding:3px 9px;border-radius:999px;font-size:13px;font-weight:800;white-space:nowrap}
+.selo.ok{background:#E3F4E8;color:#1B6E37}
+.selo.conf{background:#FFF3D6;color:#8A4B00}
+.selo.novo{background:#D5EEEE;color:#00726D}
+.marca-conf{outline:3px dashed #C77700;outline-offset:6px;border-radius:30px}
+figcaption .conf{color:#8A4B00;font-weight:800}
+body.escuro-pagina figcaption .conf{color:#FCC65A}
+</style>
+</head>
+<body>
+<div class="pagina">
+<header>
+  <div style="flex:1;min-width:260px">
+    <h1>Croqui V3 · Reservas com nome</h1>
+    <p>Proposta para a venda e o resgate de fichas. Só aparecem as telas que mudam em relação ao V2; venda comum, fechamento das maquininhas, produtos e aparelhos continuam iguais.</p>
+  </div>
+  <button class="alternar" id="alternar" type="button">Ver tudo no tema escuro</button>
+</header>
+
+<div class="regras">
+  <h2>Regras desta proposta</h2>
+  <table>
+    <thead><tr><th style="width:190px">Situação</th><th>Regra</th></tr></thead>
+    <tbody>
+      <tr><td><span class="selo ok">Você definiu</span></td><td>Toda venda de ficha pede o <b>nome</b> de quem reservou, no P1 e no P2.</td></tr>
+      <tr><td><span class="selo ok">Você definiu</span></td><td>“Resgatar ficha” mostra a <b>lista de reservas</b> (nome + pedido). No P2, tocar no cartão leva só a “Confirmar resgate”. No P1, uma reserva “a pagar” mostra as formas de pagamento.</td></tr>
+      <tr><td><span class="selo ok">Você definiu</span></td><td>A ficha pode ser vendida num ponto e retirada no outro: a lista mostra as reservas dos dois pontos.</td></tr>
+      <tr><td><span class="selo ok">Você definiu</span></td><td>As fichas impressas (vale card) continuam sendo entregues na venda e recolhidas no resgate.</td></tr>
+      <tr><td><span class="selo ok">Você definiu</span></td><td>Retirada em partes fica para depois: a reserva sai inteira, de uma vez.</td></tr>
+      <tr><td><span class="selo conf">A confirmar</span></td><td><b>Vender e resgatar ficha só com internet.</b> Sem internet, o app avisa e não registra (vale card não deve ser entregue). <b>Venda comum continua funcionando sem internet</b>, como hoje. Telas marcadas com contorno laranja tracejado dependem desta regra.</td></tr>
+      <tr><td><span class="selo conf">A confirmar</span></td><td>A lista mostra só as reservas <b>do dia</b>. O que não for retirado aparece no Resumo e no Fechamento como “não retirada”.</td></tr>
+      <tr><td><span class="selo conf">A confirmar</span></td><td>Uma reserva <b>já paga</b> que pertence ao P1 pode ser retirada no P2 só com “Confirmar resgate”; uma reserva <b>a pagar</b> retirada no P2 é cobrada na maquininha do P2.</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- ======================= 1. VENDER FICHA ======================= -->
+<section class="grupo">
+<h2>1 · Vender ficha (reserva com nome)</h2>
+<div class="faixa">
+
+<figure class="tela">
+<div class="app">
+  <div data-cab-venda="P2 · Público|João · Aparelho B"></div>
+  <div data-status="ok"></div>
+  <div data-modos="ficha"></div>
+  <div class="aviso-modo ficha">VENDENDO FICHA · depois do pagamento, entregue o vale card</div>
+  <main class="lista ficha">
+    <h2 class="cat">Comidas</h2>
+    <div class="grade"><div data-prod="Salgado|R$ 6,00|2"></div><div data-prod="Sanduíche natural|R$ 10,00"></div></div>
+    <h2 class="cat">Bebidas</h2>
+    <div class="grade"><div data-prod="Guaravita|R$ 2,50"></div><div data-prod="Refrigerante|R$ 5,00|1"></div></div>
+  </main>
+  <footer class="barra">
+    <div class="resumo"><span>Reserva: 2× Salgado · 1× Refrigerante</span><button class="link">Limpar</button></div>
+    <div class="linha-total"><div class="valor"><small>Total das fichas</small><b>R$ 17,00</b></div><button class="btn grande" style="padding:0 18px;background:var(--ficha);border-color:var(--ficha);color:var(--fichatx)">Cobrar fichas</button></div>
+  </footer>
+</div>
+<figcaption><b>1. Montar a reserva</b><ul><li>Igual ao V2: o atendente toca nos produtos reservados.</li></ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app">
+  <header class="topo"><button class="btn">← Voltar ao pedido</button><h1>Pagamento das fichas</h1></header>
+  <div class="aviso-modo ficha">VENDENDO FICHA · depois do pagamento, entregue o vale card</div>
+  <div class="corpo" style="gap:10px">
+    <label class="campo">Nome de quem está reservando<input autocomplete="off" value="João Silva"></label>
+    <div class="cartao" style="padding:6px 14px"><div class="linha"><span>2× Salgado</span><span class="n">R$ 12,00</span></div><div class="linha"><span>1× Refrigerante</span><span class="n">R$ 5,00</span></div></div>
+    <div class="total-g">R$ 17,00</div>
+    <h2 class="pergunta">Como o cliente vai pagar?</h2>
+    <div class="formas"><button class="forma">Dinheiro</button><button class="forma sel">Pix</button><button class="forma">Débito</button><button class="forma">Crédito</button></div>
+    <p class="alerta info" style="margin:0">Cobre <b>R$ 17,00</b> na maquininha do P2.</p>
+  </div>
+  <div class="rodape"><button class="btn grande w100" style="background:var(--ficha);border-color:var(--ficha);color:var(--fichatx)">Confirmar fichas · R$ 17,00</button></div>
+</div>
+<figcaption><b>2. Pagamento no P2</b> <span class="selo novo">novo</span><ul>
+  <li>O <b>nome</b> vem primeiro e é obrigatório; sem ele o botão fica bloqueado.</li>
+  <li>P2 paga na hora: só dinheiro, Pix e cartões.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app">
+  <header class="topo"><button class="btn">← Voltar ao pedido</button><h1>Pagamento das fichas</h1></header>
+  <div class="aviso-modo ficha">VENDENDO FICHA · depois do pagamento, entregue o vale card</div>
+  <div class="corpo" style="gap:10px">
+    <label class="campo">Nome de quem está reservando<input autocomplete="off" value="Clara Mendes"></label>
+    <div class="cartao" style="padding:6px 14px"><div class="linha"><span>1× Brownie recheado</span><span class="n">R$ 8,00</span></div></div>
+    <div class="total-g">R$ 8,00</div>
+    <h2 class="pergunta">Como o cliente vai pagar?</h2>
+    <div class="formas"><button class="forma">Dinheiro</button><button class="forma">Pix</button><button class="forma">Débito</button><button class="forma">Crédito</button>
+      <button class="forma sel" style="background:var(--ficha);border-color:var(--ficha);color:var(--fichatx)">A pagar</button></div>
+    <p class="alerta av" style="margin:0">Fica <b>a pagar</b>: o pagamento é feito hoje, na retirada.</p>
+  </div>
+  <div class="rodape"><button class="btn grande w100" style="background:var(--ficha);border-color:var(--ficha);color:var(--fichatx)">Confirmar fichas · a pagar</button></div>
+</div>
+<figcaption><b>3. Pagamento no P1</b><ul>
+  <li>Mesmo campo de nome. O P1 continua tendo a opção “A pagar”.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela marca-conf">
+<div class="app">
+  <div class="corpo" style="justify-content:center;text-align:center;gap:14px;padding:22px">
+    <div class="ok-circulo"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></div>
+    <h1 style="margin:0;font-size:26px">Reserva registrada</h1>
+    <div><div class="rotulo">Reserva de</div><div style="font-size:34px;font-weight:900">João Silva</div><div class="sutil">Pedido P2-B010</div></div>
+    <div class="aviso-modo ficha" style="border-radius:12px;font-size:19px;padding:14px">Entregar 3 vale cards e separar no expositor: 2 salgados, 1 refrigerante</div>
+    <div class="sutil" style="font-size:17px">R$ 17,00 · Pix</div>
+    <div class="sutil">Registrada na planilha</div>
+  </div>
+  <div class="rodape"><button class="btn prim grande w100">Nova venda</button></div>
+</div>
+<figcaption><b>4. Reserva registrada</b> <span class="selo novo">novo</span><ul>
+  <li>Mostra o nome em destaque.</li>
+  <li><span class="conf">A confirmar:</span> a tela só aparece depois que a planilha confirma o registro (por isso “Registrada na planilha”, e não “Salva no aparelho”).</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela marca-conf">
+<div class="app">
+  <header class="topo"><button class="btn">← Voltar ao pedido</button><h1>Pagamento das fichas</h1></header>
+  <div class="corpo" style="opacity:.35"><label class="campo">Nome de quem está reservando<input value="João Silva"></label><div class="total-g">R$ 17,00</div></div>
+  <div class="veu">
+    <div class="folha" role="dialog" aria-modal="true" aria-labelledby="t5">
+      <h2 id="t5">Sem internet: a reserva NÃO foi registrada</h2>
+      <p class="alerta" style="margin:0;background:var(--perigocl);color:var(--perigo)">Não entregue os vale cards. Se o cliente já pagou no Pix ou no cartão, tente de novo assim que a internet voltar.</p>
+      <button class="btn prim grande w100">Tentar de novo</button>
+      <button class="btn w100">Voltar</button>
+    </div>
+  </div>
+</div>
+<figcaption><b>5. Sem internet na venda de ficha</b> <span class="selo novo">novo</span><ul>
+  <li><span class="conf">A confirmar.</span> Nada fica guardado “para enviar depois”.</li>
+  <li>“Tentar de novo” reenvia a <b>mesma</b> reserva: se a internet caiu no meio e a planilha já tinha recebido, ela não é duplicada.</li>
+  <li>Venda comum continua funcionando sem internet.</li>
+</ul></figcaption>
+</figure>
+
+</div>
+</section>
+
+<!-- ======================= 2. RESGATAR FICHA ======================= -->
+<section class="grupo">
+<h2>2 · Resgatar ficha (lista de reservas)</h2>
+<div class="faixa">
+
+<figure class="tela">
+<div class="app">
+  <div data-cab-venda="P2 · Público|João · Aparelho B"></div>
+  <div data-status="ok"></div>
+  <div data-modos="resg"></div>
+  <div class="aviso-modo resg">RESGATANDO FICHA · recolha o vale card e entregue os produtos</div>
+  <div class="corpo" style="gap:10px;background:var(--resgcl)">
+    <label class="campo" style="font-size:15px">Buscar pelo nome ou pedido<input autocomplete="off" placeholder="Ex.: Maria, B010…"></label>
+    <div class="contagem"><span>4 reservas aguardando retirada</span><button class="link">Atualizar</button></div>
+    <button class="res"><div class="l"><span class="quem-res">João Silva</span><span class="tag ok">Paga</span></div>
+      <span class="itens-res">2× Salgado, 1× Refrigerante</span><span class="sutil">P2-B010 · 10:42 · vendida no P2</span></button>
+    <button class="res"><div class="l"><span class="quem-res">Maria Souza</span><span class="tag ok">Paga</span></div>
+      <span class="itens-res">1× Sanduíche natural</span><span class="sutil">P2-B012 · 11:03 · vendida no P2</span></button>
+    <button class="res apagar"><div class="l"><span class="quem-res">Clara Mendes</span><span class="tag pend">A pagar · R$ 8,00</span></div>
+      <span class="itens-res">1× Brownie recheado</span><span class="sutil">P1-A020 · 11:05 · vendida no P1</span></button>
+    <button class="res"><div class="l"><span class="quem-res">Maria Lima</span><span class="tag ok">Paga</span></div>
+      <span class="itens-res">2× Guaravita</span><span class="sutil">P1-A022 · 11:30 · vendida no P1</span></button>
+  </div>
+</div>
+<figcaption><b>6. Lista de reservas</b> <span class="selo novo">novo</span><ul>
+  <li>Substitui a grade de produtos no modo “Resgatar ficha”. Sem barra de pedido: não se escolhe produto.</li>
+  <li>Reservas de hoje dos <b>dois pontos</b>, da mais antiga para a mais nova. Retiradas saem da lista.</li>
+  <li>Busca por nome ou número; nomes repetidos (duas “Maria”) se distinguem pelo pedido, horário e itens.</li>
+  <li>A lista se atualiza ao abrir o modo, a cada envio e no botão “Atualizar”.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app">
+  <div data-cab-venda="P2 · Público|João · Aparelho B"></div>
+  <div data-modos="resg"></div>
+  <div class="corpo" style="background:var(--resgcl)"></div>
+  <div class="veu">
+    <div class="folha" role="dialog" aria-modal="true" aria-labelledby="t7">
+      <div class="rotulo">Resgatar a reserva de</div>
+      <h2 id="t7" style="font-size:30px">João Silva</h2>
+      <ul class="itens-g"><li>2× Salgado</li><li>1× Refrigerante</li></ul>
+      <p class="sutil" style="margin:0">P2-B010 · 10:42 · paga com Pix</p>
+      <div class="troco" style="background:var(--sf2);color:var(--tx)">Já paga · nada a cobrar<b>R$ 0,00</b></div>
+      <button class="btn grande w100" style="background:var(--resg);border-color:var(--resg);color:var(--resgtx)">Confirmar resgate</button>
+      <button class="btn w100">Voltar à lista</button>
+    </div>
+  </div>
+</div>
+<figcaption><b>7. Reserva paga (P2 e P1)</b> <span class="selo novo">novo</span><ul>
+  <li>Tocar no cartão abre esta folha: itens em letra grande e <b>só</b> “Confirmar resgate”, como você propôs.</li>
+  <li>Vale também para reserva já paga no P1.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app">
+  <header class="topo"><button class="btn">← Voltar à lista</button><h1>Resgate · a pagar</h1></header>
+  <div class="aviso-modo resg">RESGATANDO FICHA · recolha o vale card e entregue os produtos</div>
+  <div class="corpo" style="gap:10px">
+    <div class="cartao" style="padding:10px 14px"><div class="rotulo">Reserva de</div><div style="font-size:24px;font-weight:800">Clara Mendes</div>
+      <div class="linha"><span>1× Brownie recheado</span><span class="n">R$ 8,00</span></div><div class="sutil">P1-A020 · 11:05 · ficou a pagar</div></div>
+    <div class="total-g" style="font-size:36px">Cobrar R$ 8,00</div>
+    <h2 class="pergunta">Como vai pagar agora?</h2>
+    <div class="formas"><button class="forma sel">Dinheiro</button><button class="forma">Pix</button><button class="forma">Débito</button><button class="forma">Crédito</button></div>
+    <label class="campo">Quanto entregou?<input inputmode="decimal" value="10,00" style="font-size:28px;text-align:right;font-weight:800"></label>
+    <div class="troco">Devolver de troco<b>R$ 2,00</b></div>
+  </div>
+  <div class="rodape"><button class="btn grande w100" style="background:var(--resg);border-color:var(--resg);color:var(--resgtx)">Confirmar resgate · R$ 8,00</button></div>
+</div>
+<figcaption><b>8. Reserva a pagar</b> <span class="selo novo">novo</span><ul>
+  <li>Tocar numa reserva “a pagar” abre as formas de pagamento (sem “Já pago”). O valor vem da reserva.</li>
+  <li>Some a pergunta do V2 “A ficha já foi paga?”: o app já sabe pela reserva.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app">
+  <div class="corpo" style="justify-content:center;text-align:center;gap:14px;padding:22px">
+    <div class="ok-circulo" style="background:var(--resg);color:var(--resgtx)"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></div>
+    <h1 style="margin:0;font-size:26px">Resgate registrado</h1>
+    <div><div class="rotulo">Entregar para</div><div style="font-size:34px;font-weight:900">João Silva</div><div class="sutil">Pedido P2-B015</div></div>
+    <div class="aviso-modo resg" style="border-radius:12px;font-size:19px;padding:14px">Recolha 3 vale cards e entregue os produtos</div>
+    <ul class="itens-g" style="text-align:left"><li>2× Salgado</li><li>1× Refrigerante</li></ul>
+    <div class="sutil" style="font-size:17px">Reserva já paga · nada a cobrar</div>
+  </div>
+  <div class="rodape"><button class="btn prim grande w100">Nova venda</button></div>
+</div>
+<figcaption><b>9. Resgate registrado</b><ul>
+  <li>Nome e itens em letra grande para o distribuidor.</li>
+  <li>“Nova venda” volta ao modo Venda (regra R13).</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela marca-conf">
+<div class="app">
+  <div data-cab-venda="P1 · Médiuns|Ana · Aparelho A"></div>
+  <div class="status pend" role="status">Sem internet · vendas comuns continuam</div>
+  <div data-modos="resg"></div>
+  <div class="aviso-modo resg">RESGATANDO FICHA · recolha o vale card e entregue os produtos</div>
+  <div class="corpo" style="gap:12px;background:var(--resgcl);justify-content:center;text-align:center">
+    <h2 style="margin:0;font-size:22px">O resgate de fichas precisa de internet</h2>
+    <p class="sutil" style="margin:0;font-size:16px">Sem a lista, não dá para saber se a reserva já foi retirada em outro aparelho. Peça ao cliente para aguardar ou volte quando a internet voltar.</p>
+    <button class="btn prim grande w100">Tentar de novo</button>
+  </div>
+</div>
+<figcaption><b>10. Sem internet no resgate</b> <span class="selo novo">novo</span><ul>
+  <li><span class="conf">A confirmar.</span> Sem lista e sem “resgate manual”: assim nunca há resgate sem reserva nem a mesma ficha retirada duas vezes.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app">
+  <div data-cab-venda="P1 · Médiuns|Ana · Aparelho A"></div>
+  <div data-modos="resg"></div>
+  <div class="corpo" style="background:var(--resgcl)"></div>
+  <div class="veu">
+    <div class="folha" role="dialog" aria-modal="true" aria-labelledby="t11">
+      <h2 id="t11">Esta reserva já foi retirada</h2>
+      <p class="alerta" style="margin:0;background:var(--perigocl);color:var(--perigo)">João Silva retirou às 11:20 (pedido P2-B015, no P2). Não entregue os produtos de novo.</p>
+      <button class="btn prim grande w100">Voltar à lista</button>
+    </div>
+  </div>
+</div>
+<figcaption><b>11. Dois aparelhos ao mesmo tempo</b> <span class="selo novo">novo</span><ul>
+  <li>Se outro aparelho confirmou a mesma reserva segundos antes, a planilha recusa a segunda e o app mostra quem retirou, quando e onde.</li>
+</ul></figcaption>
+</figure>
+
+</div>
+</section>
+
+<!-- ======================= 3. HISTÓRICO ======================= -->
+<section class="grupo">
+<h2>3 · Histórico e cancelamento</h2>
+<div class="faixa">
+
+<figure class="tela">
+<div class="app">
+  <header class="topo"><button class="btn">← Venda</button><h1>Vendas de hoje</h1></header>
+  <div data-status="ok"></div>
+  <div class="corpo" style="gap:10px">
+    <article class="venda"><div class="l1"><b>P2-B015</b><span class="sutil">11:20</span><span class="tag resg">Resgate de ficha</span><b class="n">Ficha já paga</b></div><div class="itens">2× Salgado, 1× Refrigerante</div><div class="sutil">Reserva de <b>João Silva</b> (P2-B010) · João · <span class="tag ok">Enviada</span></div></article>
+    <article class="venda"><div class="l1"><b>P2-B012</b><span class="sutil">11:03</span><span class="tag ficha">Venda de ficha</span><b class="n">R$ 10,00</b></div><div class="itens">1× Sanduíche natural</div><div class="sutil">Pix · <b>Maria Souza</b> · <span class="tag pend">Aguardando retirada</span></div><button class="btn contorno-perigo" style="align-self:flex-start">Cancelar esta venda…</button></article>
+    <article class="venda"><div class="l1"><b>P2-B010</b><span class="sutil">10:42</span><span class="tag ficha">Venda de ficha</span><b class="n">R$ 17,00</b></div><div class="itens">2× Salgado, 1× Refrigerante</div><div class="sutil">Pix · <b>João Silva</b> · <span class="tag ok">Retirada às 11:20</span></div></article>
+  </div>
+</div>
+<figcaption><b>12. Histórico</b><ul>
+  <li>Toda venda de ficha mostra o nome e se já foi retirada.</li>
+  <li>O resgate mostra de quem era a reserva.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app">
+  <header class="topo"><button class="btn">← Venda</button><h1>Vendas de hoje</h1></header>
+  <div class="corpo"></div>
+  <div class="veu">
+    <div class="folha" role="dialog" aria-modal="true" aria-labelledby="t13">
+      <h2 id="t13">Não dá para cancelar a reserva P2-B010</h2>
+      <p class="alerta av" style="margin:0">A reserva de João Silva já foi retirada (pedido P2-B015). Para desfazer, cancele primeiro o resgate; depois a reserva pode ser cancelada.</p>
+      <button class="btn prim grande w100">Entendi</button>
+    </div>
+  </div>
+</div>
+<figcaption><b>13. Cancelar reserva já retirada</b> <span class="selo novo">novo</span><ul>
+  <li>Evita apagar uma reserva cujos produtos já foram entregues.</li>
+  <li>Cancelar um resgate devolve a reserva para a lista.</li>
+</ul></figcaption>
+</figure>
+
+</div>
+</section>
+
+<!-- ======================= 4. ADMINISTRAÇÃO ======================= -->
+<section class="grupo">
+<h2>4 · Administração</h2>
+<div class="faixa">
+
+<figure class="tela">
+<div class="app alta">
+  <div data-cab-admin="Resumo"></div>
+  <div class="corpo">
+    <div class="seletor-data"><button class="btn">← Anterior</button><span class="data">Hoje, 01/12</span><button class="btn" disabled style="opacity:.4">Próximo →</button></div>
+    <p class="sutil" style="margin:0;text-align:center">(totais por ponto e mais vendidos iguais ao V2)</p>
+    <div class="cartao">
+      <h3>Reservas do dia</h3>
+      <div class="dupla" style="margin-bottom:8px">
+        <div><div class="rotulo">Retiradas</div><div class="destaque" style="font-size:28px">9 de 12</div></div>
+        <div><div class="rotulo">A pagar pendente</div><div class="destaque" style="font-size:28px;color:var(--aviso)">R$ 8,00</div></div>
+      </div>
+      <div class="linha"><span><b>Maria Souza</b><br><span class="sutil">1× Sanduíche natural · P2-B012 · 11:03</span></span><span class="tag pend">Não retirada</span></div>
+      <div class="linha"><span><b>Clara Mendes</b><br><span class="sutil">1× Brownie recheado · P1-A020 · 11:05</span></span><span style="display:flex;flex-direction:column;gap:4px;align-items:flex-end"><span class="tag pend">Não retirada</span><span class="tag pend">A pagar</span></span></div>
+      <div class="linha"><span><b>João Silva</b><br><span class="sutil">2× Salgado, 1× Refrigerante · P2-B010</span></span><span class="tag ok">Retirada · P2 11:20</span></div>
+      <div class="linha"><span><b>José Lima</b><br><span class="sutil">2× Salgado · P1-B003</span></span><span class="tag ok">Retirada · paga Pix</span></div>
+    </div>
+  </div>
+</div>
+<figcaption><b>14. Resumo do dia</b> <span class="selo novo">novo</span><ul>
+  <li>O cartão “Fichas a pagar” vira <b>“Reservas do dia”</b>: todas as reservas, com nome, situação da retirada e do pagamento.</li>
+  <li>Não retiradas aparecem primeiro.</li>
+</ul></figcaption>
+</figure>
+
+<figure class="tela">
+<div class="app alta">
+  <div data-cab-admin="Fechamento"></div>
+  <div class="corpo">
+    <p class="sutil" style="margin:0;text-align:center">(passos 1 a 4 iguais ao V2)</p>
+    <section class="cartao"><h3 class="passo"><i>5</i>Conferir e salvar</h3>
+      <div class="linha"><span>Reservas não retiradas</span><b>3</b></div>
+      <ul style="margin:0 0 6px;padding-left:18px;font-size:15px"><li>Maria Souza · P2-B012 · paga</li><li>Clara Mendes · P1-A020 · <b>a pagar R$ 8,00</b></li><li>Pedro Alves · P2-B020 · paga</li></ul>
+      <div class="linha"><span>Fichas a pagar pendentes</span><b>1 · R$ 8,00</b></div>
+      <div class="linha"><span>Cancelamentos</span><b>2</b></div>
+      <label class="campo" style="margin-top:10px">Observação<textarea rows="2" placeholder="Ex.: Maria Souza volta amanhã para retirar…"></textarea></label></section>
+    <button class="btn prim grande w100">Salvar fechamento de 01/12</button>
+  </div>
+</div>
+<figcaption><b>15. Fechamento</b> <span class="selo novo">novo</span><ul>
+  <li>Lista as reservas que ficaram sem retirar, para a coordenação decidir o que fazer (anotar na observação).</li>
+</ul></figcaption>
+</figure>
+
+</div>
+</section>
+
+<div class="regras">
+  <h2>O que muda por trás</h2>
+  <table>
+    <tbody>
+      <tr><td style="width:190px"><b>Planilha</b></td><td>Aba <code>vendas</code> ganha a coluna <code>reserva_id</code> (no resgate, aponta para a venda de ficha retirada). A coluna é criada sozinha na primeira chamada; nada é apagado.</td></tr>
+      <tr><td><b>Apps Script</b></td><td>Três ações novas: lista de reservas, registrar reserva e resgatar reserva. A planilha confere se a reserva existe, se já foi retirada e se o pagamento bate. Exige colar o <code>Code.gs</code> novo e criar uma <b>Nova versão</b> da implantação.</td></tr>
+      <tr><td><b>Sem internet</b></td><td>Venda comum: igual a hoje (fica no aparelho e é enviada depois). Fichas: <span class="selo conf">a confirmar</span> só com internet.</td></tr>
+      <tr><td><b>Celulares com versão antiga</b></td><td>Fichas que ainda estiverem na fila de um celular desatualizado continuam sendo aceitas pela planilha, para nada se perder na troca de versão.</td></tr>
+    </tbody>
+  </table>
+</div>
+
+</div>
+
+<script>
+// Peças repetidas do croqui (cabeçalhos, faixas e cartões de produto).
+const LOGO = '<img src="../icones/logo.png" width="40" height="40" alt="" style="display:block;flex:none">';
+document.querySelectorAll('[data-cab-venda]').forEach((el) => {
+  const [a, b] = el.dataset.cabVenda.split('|');
+  el.outerHTML = `<header class="cab">${LOGO}<div class="quem"><b>${a}</b><span>${b}</span></div><button class="btn">Histórico</button><button class="btn">Menu</button></header>`;
+});
+const ABAS = ['Resumo', 'Fechamento', 'Produtos', 'Categorias', 'Aparelhos', 'Administradores'];
+document.querySelectorAll('[data-cab-admin]').forEach((el) => {
+  const s = el.dataset.cabAdmin;
+  const i = ABAS.indexOf(s);
+  const ini = Math.max(0, Math.min(i - 1, ABAS.length - 3));
+  el.outerHTML = `<header class="cab">${LOGO}<div class="quem"><b>Administração</b><span>carlos</span></div><button class="btn">Vendas</button><button class="btn">Sair</button></header>
+    <nav class="abas">${ABAS.slice(ini, ini + 4).map((t) => `<button class="aba ${t === s ? 'sel' : ''}">${t}</button>`).join('')}</nav>`;
+});
+document.querySelectorAll('[data-status]').forEach((el) => {
+  el.outerHTML = el.dataset.status === 'ok'
+    ? '<div class="status ok" role="status">Tudo enviado para a planilha</div>'
+    : '<div class="status pend" role="status">2 vendas aguardando internet<button class="link">Enviar agora</button></div>';
+});
+document.querySelectorAll('[data-modos]').forEach((el) => {
+  const m = el.dataset.modos;
+  el.outerHTML = `<nav class="modos"><button class="modo normal ${m === 'normal' ? 'sel' : ''}">Venda</button><button class="modo ficha ${m === 'ficha' ? 'sel' : ''}">Vender ficha</button><button class="modo resg ${m === 'resg' ? 'sel' : ''}">Resgatar ficha</button></nav>`;
+});
+document.querySelectorAll('[data-prod]').forEach((el) => {
+  const [nome, preco, qtd] = el.dataset.prod.split('|');
+  el.outerHTML = `<div class="prod ${qtd ? 'sel' : ''}"><button class="toque"><span class="nome">${nome}</span><span class="preco">${preco}</span></button>${qtd ? `<div class="lado"><span class="qtd" aria-hidden="true">${qtd}</span><button class="menos" aria-label="Tirar 1 ${nome}">−</button></div>` : ''}</div>`;
+});
+document.getElementById('alternar').addEventListener('click', function () {
+  const escuro = document.body.classList.toggle('escuro-pagina');
+  this.textContent = escuro ? 'Ver tudo no tema claro' : 'Ver tudo no tema escuro';
+});
+</script>
+</body>
+</html>

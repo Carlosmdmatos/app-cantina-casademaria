@@ -23,10 +23,12 @@ const ESQUEMA = {
   produtos:['id', 'nome', 'categoria', 'preco_centavos', 'ativo', 'ordem', 'atualizado_em', 'atualizado_por'],
   // aparelhos.ponto = último ponto em que o aparelho atendeu (o ponto é escolhido a cada turno).
   aparelhos: ['id', 'nome', 'ponto', 'token_hash', 'ativo', 'criado_em', 'ultima_sincronizacao', 'pendentes', 'letra'],
-  // vendas.cliente = médium da ficha "a pagar" (ou quem pagou no resgate); ficha_paga_id = ficha "a pagar" quitada no resgate.
+  // vendas.cliente = nome de quem reservou a ficha (no resgate, copiado da reserva).
+  // reserva_id = no resgate, a venda de ficha (reserva) que foi retirada.
+  // ficha_paga_id = só em vendas antigas (antes da lista de reservas): ficha "a pagar" quitada no resgate.
   vendas: ['id', 'numero_pedido', 'criado_em', 'recebido_em', 'data', 'ponto', 'aparelho_id', 'operador', 'tipo',
     'forma_pagamento', 'total_centavos', 'valor_recebido_centavos', 'dinheiro_entregue_centavos', 'troco_centavos',
-    'status', 'cancelada_em', 'motivo_cancelamento', 'cliente', 'ficha_paga_id'],
+    'status', 'cancelada_em', 'motivo_cancelamento', 'cliente', 'ficha_paga_id', 'reserva_id'],
   itens_venda: ['venda_id', 'produto_id', 'produto_nome', 'categoria', 'quantidade', 'preco_unitario_centavos', 'subtotal_centavos'],
   fechamentos: ['id', 'data', 'ponto', 'credito_app_centavos', 'debito_app_centavos', 'pix_app_centavos',
     'credito_maquininha_centavos', 'debito_maquininha_centavos', 'pix_maquininha_centavos',
@@ -90,7 +92,7 @@ function prepararAba(sh, nome) {
 
 // Planilhas criadas com uma versão anterior do app são atualizadas sozinhas na primeira chamada:
 // abas e colunas novas e a letra de cada aparelho. Roda uma vez por versão do esquema.
-const VERSAO_ESQUEMA = '2';
+const VERSAO_ESQUEMA = '3';
 
 function migrarSeNecessario() {
   const props = PropertiesService.getScriptProperties();
@@ -205,7 +207,10 @@ const ACOES_APARELHO = {
   catalogo: acaoCatalogo,
   registrar_vendas: acaoRegistrarVendas,
   cancelar_venda: acaoCancelarVenda,
-  fichas_a_pagar: acaoFichasAPagar
+  fichas_a_pagar: acaoFichasAPagar,   // usada por versões antigas do app
+  reservas: acaoReservas,
+  registrar_ficha: acaoRegistrarFicha,
+  resgatar_reserva: acaoResgatarReserva
 };
 
 const ACOES_ADMIN = {
@@ -314,21 +319,32 @@ function acaoStatus(ap) {
   return { hora_servidor: agoraISO(), aparelho: { id: ap.id, nome: ap.nome, letra: atual.letra, ponto: ap.ponto } };
 }
 
-// Fichas "a pagar" de hoje (P1), de todos os aparelhos, com a situação de cada uma.
-function fichasAPagar(data) {
-  const vendas = lerTabela('vendas').filter(function (v) { return v.data === data && v.status === 'confirmada'; });
-  const pagas = {};
+/* ---------- Reservas (fichas vendidas com nome) ---------- */
+
+// Reservas do dia (fichas vendidas), de todos os aparelhos e pontos, com a situação de cada uma:
+// retirada ou não, e paga ou "a pagar". Um resgate aponta para a reserva por reserva_id
+// (ou ficha_paga_id, nas vendas feitas antes da lista de reservas).
+function reservasDoDia(data, vendasOpc) {
+  const vendas = (vendasOpc || lerTabela('vendas')).filter(function (v) { return v.data === data && v.status === 'confirmada'; });
+  const resgates = {};
   vendas.forEach(function (v) {
-    if (v.tipo === 'ficha_resgate' && v.ficha_paga_id) pagas[v.ficha_paga_id] = v;
+    if (v.tipo !== 'ficha_resgate') return;
+    const alvo = v.reserva_id || v.ficha_paga_id;
+    if (alvo) resgates[alvo] = v;
   });
   const itens = itensPorVenda();
-  return vendas.filter(function (v) { return v.tipo === 'ficha_venda' && v.forma_pagamento === 'a_pagar'; })
+  return vendas.filter(function (v) { return v.tipo === 'ficha_venda'; })
     .map(function (v) {
-      const pg = pagas[v.id];
+      const rg = resgates[v.id];
+      const aPagar = v.forma_pagamento === 'a_pagar';
       return {
         id: v.id, numero_pedido: v.numero_pedido, cliente: v.cliente, criado_em: v.criado_em, ponto: v.ponto,
-        total_centavos: v.total_centavos, itens: itens[v.id] || [],
-        paga: !!pg, paga_forma: pg ? pg.forma_pagamento : '', paga_em: pg ? pg.criado_em : ''
+        operador: v.operador, forma_pagamento: v.forma_pagamento, total_centavos: v.total_centavos,
+        itens: itens[v.id] || [],
+        a_pagar: aPagar,
+        paga: !aPagar || !!(rg && FORMAS_PAGAS.indexOf(rg.forma_pagamento) >= 0),
+        retirada: !!rg,
+        resgate: rg ? { id: rg.id, numero_pedido: rg.numero_pedido, criado_em: rg.criado_em, ponto: rg.ponto, forma_pagamento: rg.forma_pagamento } : null
       };
     })
     .sort(function (a, b) { return a.criado_em < b.criado_em ? -1 : 1; });
@@ -337,13 +353,109 @@ function fichasAPagar(data) {
 function itensPorVenda() {
   const mapa = {};
   lerTabela('itens_venda').forEach(function (it) {
-    (mapa[it.venda_id] = mapa[it.venda_id] || []).push({ produto_nome: it.produto_nome, quantidade: it.quantidade });
+    (mapa[it.venda_id] = mapa[it.venda_id] || []).push({
+      produto_id: it.produto_id, produto_nome: it.produto_nome, categoria: it.categoria,
+      quantidade: it.quantidade, preco_unitario_centavos: it.preco_unitario_centavos
+    });
   });
   return mapa;
 }
 
+// Formato antigo (só as fichas "a pagar"), mantido para o resumo e para versões antigas do app.
+function fichasAPagar(data, vendasOpc) {
+  return reservasDoDia(data, vendasOpc).filter(function (r) { return r.a_pagar; }).map(function (r) {
+    const rg = r.resgate;
+    const pagaNoResgate = !!(rg && FORMAS_PAGAS.indexOf(rg.forma_pagamento) >= 0);
+    return {
+      id: r.id, numero_pedido: r.numero_pedido, cliente: r.cliente, criado_em: r.criado_em, ponto: r.ponto,
+      total_centavos: r.total_centavos, itens: r.itens,
+      paga: pagaNoResgate, paga_forma: pagaNoResgate ? rg.forma_pagamento : '', paga_em: pagaNoResgate ? rg.criado_em : ''
+    };
+  });
+}
+
 function acaoFichasAPagar() {
   return { fichas: fichasAPagar(fmtData(new Date())) };
+}
+
+function acaoReservas() {
+  return { reservas: reservasDoDia(fmtData(new Date())) };
+}
+
+function limparNome(s) {
+  return String(s || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+}
+
+// Venda de ficha: só com internet. O nome de quem reservou é obrigatório (P1 e P2).
+function acaoRegistrarFicha(ap, dados) {
+  const v = dados.venda || {};
+  const id = String(v.id || '');
+  if (!id) falhar('Reserva sem id.');
+  if (lerColuna('vendas', 'id').indexOf(id) >= 0) return { duplicada: true, id: id };
+  if (v.tipo !== 'ficha_venda') falhar('Tipo inválido para reserva.');
+  const ponto = v.ponto;
+  if (PONTOS.indexOf(ponto) < 0) falhar('Escolha o ponto (P1 ou P2).');
+  const cliente = limparNome(v.cliente);
+  if (!cliente) falhar('Informe o nome de quem está reservando.');
+  const r = validarVenda(Object.assign({}, v, { cliente: cliente }), ponto);
+  if (r.erro) falhar(r.erro);
+  if (r.data !== fmtData(new Date())) falhar('A data do celular está errada. Acerte a data e a hora e tente de novo.');
+  gravarVenda(ap, id, v, ponto, r, { cliente: cliente });
+  return { id: id };
+}
+
+// Resgate: só com internet. Os itens e o valor vêm da reserva; uma reserva só pode ser retirada uma vez.
+function acaoResgatarReserva(ap, dados) {
+  const id = String(dados.id || '');
+  if (!id) falhar('Resgate sem id.');
+  const vendas = lerTabela('vendas');
+  const existente = vendas.filter(function (x) { return x.id === id; })[0];
+  if (existente) return { duplicada: true, id: id };
+  const ponto = dados.ponto;
+  if (PONTOS.indexOf(ponto) < 0) falhar('Escolha o ponto (P1 ou P2).');
+  const hoje = fmtData(new Date());
+  const reserva = vendas.filter(function (x) { return x.id === String(dados.reserva_id || '') && x.tipo === 'ficha_venda'; })[0];
+  if (!reserva) falhar('Reserva não encontrada.');
+  if (reserva.status === 'cancelada') falhar('Esta reserva foi cancelada.');
+  if (reserva.data !== hoje) falhar('Esta reserva não é de hoje.');
+  const atual = reservasDoDia(hoje, vendas).filter(function (x) { return x.id === reserva.id; })[0];
+  if (atual.retirada) {
+    falhar('Esta reserva já foi retirada às ' + Utilities.formatDate(new Date(atual.resgate.criado_em), FUSO, 'HH:mm') +
+      ' (pedido ' + atual.resgate.numero_pedido + ', ' + atual.resgate.ponto + ').');
+  }
+  const forma = String(dados.forma_pagamento || '');
+  if (atual.paga && forma !== 'ja_pago') falhar('Esta reserva já foi paga. Não cobre de novo.');
+  if (!atual.paga && FORMAS_PAGAS.indexOf(forma) < 0) falhar('Esta reserva está a pagar: escolha a forma de pagamento.');
+  const venda = {
+    numero_pedido: dados.numero_pedido, criado_em: dados.criado_em, operador: dados.operador,
+    tipo: 'ficha_resgate', forma_pagamento: forma, total_centavos: atual.total_centavos,
+    dinheiro_entregue_centavos: dados.dinheiro_entregue_centavos, itens: atual.itens
+  };
+  // A regra de formas por ponto (R7) vale para a venda; no resgate quem manda é a situação da reserva.
+  const r = validarVenda(venda, ponto, true);
+  if (r.erro) falhar(r.erro);
+  gravarVenda(ap, id, venda, ponto, r, { cliente: reserva.cliente, reserva_id: reserva.id });
+  return {
+    id: id, cliente: reserva.cliente, itens: atual.itens, total_centavos: r.total,
+    valor_recebido_centavos: r.valor_recebido, troco_centavos: r.troco
+  };
+}
+
+function gravarVenda(ap, id, v, ponto, r, extra) {
+  anexarLinhas(aba('vendas'), [paraLinha('vendas', Object.assign({
+    id: id, numero_pedido: String(v.numero_pedido || ''), criado_em: r.criado_em, recebido_em: agoraISO(),
+    data: r.data, ponto: ponto, aparelho_id: ap.id, operador: String(v.operador || '').slice(0, 60),
+    tipo: v.tipo, forma_pagamento: v.forma_pagamento, total_centavos: r.total,
+    valor_recebido_centavos: r.valor_recebido, dinheiro_entregue_centavos: r.entregue,
+    troco_centavos: r.troco, status: 'confirmada', cancelada_em: '', motivo_cancelamento: '',
+    cliente: r.cliente, ficha_paga_id: '', reserva_id: ''
+  }, extra || {}))]);
+  anexarLinhas(aba('itens_venda'), r.itens.map(function (it) {
+    return paraLinha('itens_venda', {
+      venda_id: id, produto_id: it.produto_id, produto_nome: it.produto_nome, categoria: it.categoria,
+      quantidade: it.quantidade, preco_unitario_centavos: it.preco_unitario_centavos, subtotal_centavos: it.subtotal
+    });
+  }));
 }
 
 function acaoCatalogo() {
@@ -410,9 +522,9 @@ function formasPermitidas(tipo, ponto) {
   return [];
 }
 
-function validarVenda(v, ponto) {
+function validarVenda(v, ponto, formaJaConferida) {
   if (TIPOS.indexOf(v.tipo) < 0) return { erro: 'Tipo de venda inválido.' };
-  if (formasPermitidas(v.tipo, ponto).indexOf(v.forma_pagamento) < 0) {
+  if (!formaJaConferida && formasPermitidas(v.tipo, ponto).indexOf(v.forma_pagamento) < 0) {
     return { erro: 'Forma de pagamento "' + v.forma_pagamento + '" não é permitida para ' + v.tipo + ' no ' + ponto + '.' };
   }
   const criado = new Date(v.criado_em);
@@ -462,6 +574,10 @@ function acaoCancelarVenda(ap, dados) {
   if (venda.aparelho_id !== ap.id) falhar('Só é possível cancelar vendas feitas neste aparelho.');
   if (venda.status === 'cancelada') return {};
   if (venda.data !== fmtData(new Date())) falhar('Só é possível cancelar vendas do dia.');
+  if (venda.tipo === 'ficha_venda') {
+    const res = reservasDoDia(venda.data).filter(function (x) { return x.id === venda.id; })[0];
+    if (res && res.retirada) falhar('Esta reserva já foi retirada (pedido ' + res.resgate.numero_pedido + '). Cancele primeiro o resgate.');
+  }
   venda.status = 'cancelada';
   venda.cancelada_em = agoraISO();
   venda.motivo_cancelamento = motivo.slice(0, 200);
@@ -721,7 +837,9 @@ function resumoDia(data) {
   let acumulado = 0;
 
   vendas.forEach(function (v) {
-    if (v.status === 'confirmada' && v.ponto === 'P1') {
+    // Fichas "a pagar" (só existem no P1) menos resgates pagos na hora, em qualquer ponto
+    // (uma reserva do P1 pode ser retirada e paga no P2).
+    if (v.status === 'confirmada') {
       if (v.tipo === 'ficha_venda' && v.forma_pagamento === 'a_pagar') acumulado += v.total_centavos;
       if (v.tipo === 'ficha_resgate' && FORMAS_PAGAS.indexOf(v.forma_pagamento) >= 0) acumulado -= v.total_centavos;
     }
@@ -773,7 +891,8 @@ function resumoDia(data) {
     }),
     pontos: pontos,
     fichas_a_pagar_acumulado_centavos: acumulado,
-    fichas_a_pagar: fichasAPagar(data),
+    fichas_a_pagar: fichasAPagar(data, vendas),
+    reservas: reservasDoDia(data, vendas),
     por_produto: Object.keys(porProduto).map(function (k) { return porProduto[k]; })
       .sort(function (a, b) { return b.quantidade - a.quantidade; }),
     itens_resgatados: itensResgatados,

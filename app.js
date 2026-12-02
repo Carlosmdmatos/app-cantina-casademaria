@@ -62,10 +62,14 @@ const estado = {
   sessao: lerSessao(),     // { sessao, usuario }
   aposLogin: 'admin',      // 'admin' | 'configurar'
   ponto: null,             // escolhido a cada início de turno (P1 ou P2)
-  cliente: '',             // médium da ficha "a pagar"
-  fichaPaga: null,         // ficha "a pagar" quitada no resgate (id ou 'nenhuma')
-  fichasServidor: null,    // fichas "a pagar" de hoje vindas do servidor
-  qtdPendentes: 0,
+  cliente: '',             // nome de quem está reservando (venda de ficha)
+  reservas: null,          // reservas de hoje (todos os aparelhos e pontos), vindas do servidor
+  reservasErro: '',
+  reservasCarregando: false,
+  reserva: null,           // reserva escolhida para resgatar
+  busca: '',               // filtro da lista de reservas
+  envio: null,             // { id, numero, contador, criado_em } da ficha/resgate em envio: "Tentar de novo" reusa, para não duplicar
+  enviando: false,
   sincronizando: false,
   erroSync: '',
   semConexao: false,
@@ -273,30 +277,34 @@ function proximoNumero(ponto) {
   return { numero: ponto + '-' + (ap.letra || '') + String(n).padStart(3, '0'), contador: { data: hoje(), n } };
 }
 
-// Fichas "a pagar" de hoje deste ponto: vêm do servidor (todos os aparelhos) quando há internet,
-// somadas às deste aparelho (que funcionam sem internet). Pagas na retirada saem da lista.
-function fichasPendentes() {
-  const h = historico();
-  const pagasAqui = new Set(h.vendas.filter((v) => v.tipo === 'ficha_resgate' && v.status !== 'cancelada' && v.ficha_paga_id)
-    .map((v) => v.ficha_paga_id));
-  const lista = new Map();
-  (estado.fichasServidor || []).forEach((f) => {
-    if (!f.paga) lista.set(f.id, { id: f.id, numero_pedido: f.numero_pedido, cliente: f.cliente, criado_em: f.criado_em, total_centavos: f.total_centavos, itens: f.itens });
-  });
-  h.vendas.forEach((v) => {
-    if (v.tipo === 'ficha_venda' && v.forma_pagamento === 'a_pagar' && v.status !== 'cancelada' && v.ponto === estado.ponto) {
-      lista.set(v.id, { id: v.id, numero_pedido: v.numero_pedido, cliente: v.cliente, criado_em: v.criado_em, total_centavos: v.total_centavos,
-        itens: v.itens.map((i) => ({ produto_nome: i.produto_nome, quantidade: i.quantidade })) });
-    }
-  });
-  pagasAqui.forEach((id) => lista.delete(id));
-  return [...lista.values()].sort((a, b) => (a.criado_em < b.criado_em ? -1 : 1));
+// Reservas (fichas vendidas com nome) de hoje, de todos os aparelhos e pontos. Fichas só funcionam
+// com internet: a lista vem sempre do servidor, que também impede retirar a mesma reserva duas vezes.
+async function carregarReservas() {
+  if (estado.reservasCarregando) return;
+  estado.reservasCarregando = true;
+  atualizarListaReservas();
+  try {
+    estado.reservas = (await apiAparelho('reservas', {})).reservas;
+    estado.reservasErro = '';
+  } catch (e) {
+    estado.reservasErro = e.rede ? 'Sem internet.' : e.message;
+  } finally {
+    estado.reservasCarregando = false;
+  }
+  atualizarListaReservas();
+  if (estado.tela === 'historico') renderHistorico();
 }
 
-async function atualizarFichasServidor() {
-  try {
-    estado.fichasServidor = (await apiAparelho('fichas_a_pagar', {})).fichas;
-  } catch (e) { /* sem internet: usa só as deste aparelho */ }
+function reservasAbertas() {
+  return (estado.reservas || []).filter((r) => !r.retirada);
+}
+
+function semAcento(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+function textoItens(itens) {
+  return itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ');
 }
 
 /* =========================================================================
@@ -367,6 +375,8 @@ async function sincronizar(forcarStatus) {
     estado.sincronizando = false;
     atualizarAviso();
     if (estado.tela === 'historico') renderHistorico();
+    // A lista de reservas se atualiza junto com cada envio enquanto o modo "Resgatar ficha" está aberto.
+    if (estado.tela === 'venda' && estado.modo === 'ficha_resgate') carregarReservas();
   }
 }
 
@@ -746,6 +756,7 @@ function qtdItens(lista) {
 }
 
 function renderVenda() {
+  if (estado.modo === 'ficha_resgate') { renderResgate(); return; }
   const prods = catalogo().produtos || [];
   const cats = catalogo().categorias;
   const lista = cats && cats.length ? cats.map((c) => [c.id, c.nome]) : CATEGORIAS_PADRAO;
@@ -791,8 +802,96 @@ function renderVenda() {
   atualizarAviso();
 }
 
+/* ---------- Resgatar ficha: lista de reservas (só com internet) ---------- */
+
+function renderResgate() {
+  $('#tela-venda').className = 'tela modo-ficha_resgate';
+  $('#tela-venda').innerHTML = `
+    ${topoAtendente()}
+    ${faixaSync()}
+    <nav class="modos" aria-label="Tipo de lançamento">
+      ${Object.keys(MODOS).map((m) => `<button class="modo modo-${m} ${estado.modo === m ? 'sel' : ''}" aria-pressed="${estado.modo === m}" data-acao="modo" data-modo="${m}">${MODOS[m]}</button>`).join('')}
+    </nav>
+    <div class="faixa-modo ficha_resgate">${FAIXA_MODO.ficha_resgate}</div>
+    <main class="produtos reservas">
+      <label class="campo busca">Buscar pelo nome ou pedido
+        <input id="busca-reservas" type="search" autocomplete="off" placeholder="Ex.: Maria, B010…" value="${esc(estado.busca)}"></label>
+      <div id="lista-reservas" aria-live="polite"></div>
+    </main>`;
+  atualizarListaReservas();
+  atualizarAviso();
+}
+
+function atualizarListaReservas() {
+  const el = $('#lista-reservas');
+  if (!el) return;
+  const busca = $('#tela-venda .busca');
+  if (estado.reservasErro) {
+    if (busca) busca.hidden = true;
+    el.innerHTML = `<div class="sem-rede">
+        <h2>O resgate de fichas precisa de internet</h2>
+        <p class="sutil">${esc(estado.reservasErro)} Sem a lista, não dá para saber se a reserva já foi retirada em outro aparelho.</p>
+        <button class="btn prim grande w100" data-acao="atualizar-reservas" ${estado.reservasCarregando ? 'disabled' : ''}>${estado.reservasCarregando ? 'Tentando…' : 'Tentar de novo'}</button>
+      </div>`;
+    return;
+  }
+  if (busca) busca.hidden = false;
+  if (estado.reservas === null) {
+    el.innerHTML = '<p class="vazio" role="status">Carregando reservas…</p>';
+    return;
+  }
+  const abertas = reservasAbertas();
+  const termo = semAcento(estado.busca).trim();
+  const lista = termo ? abertas.filter((r) => semAcento(r.cliente + ' ' + r.numero_pedido).indexOf(termo) >= 0) : abertas;
+  const qtd = abertas.length;
+  el.innerHTML = `
+    <div class="contagem"><span>${qtd ? qtd + (qtd === 1 ? ' reserva aguardando retirada' : ' reservas aguardando retirada') : 'Nenhuma reserva aguardando retirada'}</span>
+      <button class="link" data-acao="atualizar-reservas" ${estado.reservasCarregando ? 'disabled' : ''}>${estado.reservasCarregando ? 'Atualizando…' : 'Atualizar'}</button></div>
+    ${termo && !lista.length ? `<p class="vazio">Nenhuma reserva com “${esc(estado.busca)}”.</p>` : ''}
+    ${lista.map((r) => {
+      const deve = !r.paga;
+      return `<button class="res ${deve ? 'apagar' : ''}" data-acao="abrir-reserva" data-id="${esc(r.id)}">
+        <span class="l"><span class="quem-res">${esc(r.cliente)}</span>${deve ? `<span class="tag pendente">A pagar · ${reais(r.total_centavos)}</span>` : '<span class="tag ok">Paga</span>'}</span>
+        <span class="itens-res">${textoItens(r.itens)}</span>
+        <span class="sutil">${esc(r.numero_pedido)} · ${hora(r.criado_em)} · vendida no ${esc(r.ponto)}</span>
+      </button>`;
+    }).join('')}`;
+}
+
+function acharReserva(id) {
+  return (estado.reservas || []).find((r) => r.id === id) || null;
+}
+
+// Reserva paga: folha com os itens e só "Confirmar resgate". Reserva a pagar: tela de pagamento.
+function abrirReserva(id) {
+  const r = acharReserva(id);
+  if (!r || r.retirada) { carregarReservas(); return; }
+  estado.reserva = r;
+  estado.envio = null;
+  if (!r.paga) {
+    estado.forma = null;
+    estado.entregue = '';
+    mostrar('pagamento');
+    return;
+  }
+  estado.folhaOk = null;
+  abrirFolha(`
+    <div class="rotulo">Resgatar a reserva de</div>
+    <h2 id="folha-titulo" class="nome-grande">${esc(r.cliente)}</h2>
+    <ul class="itens-g">${r.itens.map((i) => `<li>${i.quantidade}× ${esc(i.produto_nome)}</li>`).join('')}</ul>
+    <p class="sutil" style="margin:0">${esc(r.numero_pedido)} · ${hora(r.criado_em)} · paga com ${FORMAS[r.forma_pagamento] || '—'}</p>
+    <div class="troco neutro">Já paga · nada a cobrar<b>R$ 0,00</b></div>
+    <button class="btn resg grande w100" data-acao="confirmar-resgate">Confirmar resgate</button>
+    <button class="btn w100" data-acao="fechar-folha" autofocus>Voltar à lista</button>`);
+}
+
 function totalCarrinho() {
   return estado.carrinho.reduce((s, i) => s + i.qtd * i.produto.preco_centavos, 0);
+}
+
+// Valor da tela de pagamento: o pedido, ou a reserva que está sendo retirada.
+function totalPagamento() {
+  return estado.modo === 'ficha_resgate' && estado.reserva ? estado.reserva.total_centavos : totalCarrinho();
 }
 
 function atualizarCarrinhoUI() {
@@ -852,71 +951,61 @@ function limparPedido() {
  * ========================================================================= */
 
 const ORDEM_FORMAS = ['ja_pago', 'dinheiro', 'pix', 'debito', 'credito', 'a_pagar'];
-const TITULO_PAGAMENTO = { normal: 'Pagamento', ficha_venda: 'Pagamento das fichas', ficha_resgate: 'Resgate de ficha' };
+const TITULO_PAGAMENTO = { normal: 'Pagamento', ficha_venda: 'Pagamento das fichas', ficha_resgate: 'Resgate · a pagar' };
 const CONFIRMAR = {
   normal: ['Confirmar venda', 'prim'],
   ficha_venda: ['Confirmar fichas', 'ficha'],
   ficha_resgate: ['Confirmar resgate', 'resg']
 };
 
+function nomeCliente() {
+  return String(estado.cliente || '').trim().replace(/\s+/g, ' ');
+}
+
+// Venda comum, venda de ficha (com o nome de quem reserva) ou resgate de reserva "a pagar".
+// A reserva já paga não passa por aqui: é confirmada direto na folha da lista.
 function renderPagamento() {
   const ponto = estado.ponto;
-  const formas = formasPermitidas(estado.modo, ponto)
+  const resgate = estado.modo === 'ficha_resgate';
+  const reserva = estado.reserva;
+  if (resgate && !reserva) { mostrar('venda'); return; }
+  const formas = (resgate ? FORMAS_PAGAS.slice() : formasPermitidas(estado.modo, ponto))
     .sort((a, b) => ORDEM_FORMAS.indexOf(a) - ORDEM_FORMAS.indexOf(b));
-  if (formas.indexOf(estado.forma) < 0) estado.forma = formas.length === 1 ? formas[0] : null;
-  const total = totalCarrinho();
+  if (formas.indexOf(estado.forma) < 0) estado.forma = null;
+  const total = totalPagamento();
   const notas = [1000, 2000, 5000, 10000].filter((v) => v > total).slice(0, 3);
   const [rotulo, classe] = CONFIRMAR[estado.modo];
   const cartao = ['debito', 'credito', 'pix'].indexOf(estado.forma) >= 0;
-  const resgate = estado.modo === 'ficha_resgate';
-  const cobrarAgora = !!estado.forma && FORMAS_PAGAS.indexOf(estado.forma) >= 0;
-  // Médium pagando na retirada: escolher de quem é a ficha, para ela sair da lista de pendentes.
-  const pendentes = resgate && ponto === 'P1' && cobrarAgora ? fichasPendentes() : [];
-  if (estado.fichaPaga && estado.fichaPaga !== 'nenhuma' && !pendentes.some((f) => f.id === estado.fichaPaga)) estado.fichaPaga = null;
-  estado.qtdPendentes = pendentes.length;
-  const nomesHoje = [...new Set(fichasPendentes().map((f) => f.cliente).filter(Boolean))];
-  const rodape = resgate && estado.forma === 'ja_pago' ? rotulo + ' · nada a cobrar' : rotulo + ' · ' + reais(total);
-
-  let valor;
-  if (!resgate) valor = `<div class="total-g">${reais(total)}</div>`;
-  else if (estado.forma === 'ja_pago') {
-    valor = `<div class="troco" style="background:var(--sf2);color:var(--tx)">Nada a cobrar<b>R$ 0,00</b></div>
-      <p class="sutil" style="margin:0;text-align:center">A ficha foi paga quando foi vendida.</p>`;
-  } else if (cobrarAgora) valor = `<div class="total-g" style="font-size:36px">Cobrar ${reais(total)}</div>`;
-  else valor = '';
+  const rodape = estado.forma === 'a_pagar' ? rotulo + ' · a pagar' : rotulo + ' · ' + reais(total);
+  const linhas = resgate
+    ? reserva.itens.map((i) => `<div class="linha"><span>${i.quantidade}× ${esc(i.produto_nome)}</span><span class="n">${reais(i.quantidade * i.preco_unitario_centavos)}</span></div>`).join('')
+    : estado.carrinho.map((i) => `<div class="linha"><span>${i.qtd}× ${esc(i.produto.nome)}</span><span class="n">${reais(i.qtd * i.produto.preco_centavos)}</span></div>`).join('');
 
   $('#tela-pagamento').className = 'tela modo-' + estado.modo;
   $('#tela-pagamento').innerHTML = `
-    <header class="topo"><button class="btn" data-acao="ir-venda">← Voltar ao pedido</button><h1>${TITULO_PAGAMENTO[estado.modo]}</h1></header>
+    <header class="topo">${resgate
+      ? '<button class="btn" data-acao="voltar-lista">← Voltar à lista</button>'
+      : '<button class="btn" data-acao="ir-venda">← Voltar ao pedido</button>'}<h1>${TITULO_PAGAMENTO[estado.modo]}</h1></header>
     ${FAIXA_MODO[estado.modo] ? `<div class="faixa-modo ${estado.modo}">${FAIXA_MODO[estado.modo]}</div>` : ''}
     <div class="corpo">
-      <div class="cartao" style="padding:6px 14px">
-        ${estado.carrinho.map((i) => `<div class="linha"><span>${i.qtd}× ${esc(i.produto.nome)}</span>${resgate && !cobrarAgora
-          ? `<span class="sutil">ficha de ${reais(i.qtd * i.produto.preco_centavos)}</span>`
-          : `<span class="n">${reais(i.qtd * i.produto.preco_centavos)}</span>`}</div>`).join('')}
-      </div>
-      ${resgate ? '' : valor}
-      <h2 class="pergunta" id="pergunta-forma">${resgate ? 'A ficha já foi paga?' : 'Como o cliente vai pagar?'}</h2>
+      ${estado.modo === 'ficha_venda' ? `
+        <label class="campo">Nome de quem está reservando
+          <input id="campo-cliente" autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="60" placeholder="Ex.: Maria Souza…" value="${esc(estado.cliente)}"></label>` : ''}
+      ${resgate ? `
+        <div class="cartao" style="padding:10px 14px"><div class="rotulo">Reserva de</div><div class="nome-reserva">${esc(reserva.cliente)}</div>
+          ${linhas}<div class="sutil">${esc(reserva.numero_pedido)} · ${hora(reserva.criado_em)} · ficou a pagar</div></div>
+        <div class="total-g" style="font-size:36px">Cobrar ${reais(total)}</div>`
+      : `<div class="cartao" style="padding:6px 14px">${linhas}</div>
+        <div class="total-g">${reais(total)}</div>`}
+      <h2 class="pergunta" id="pergunta-forma">${resgate ? 'Como vai pagar agora?' : 'Como o cliente vai pagar?'}</h2>
       <div class="formas" role="radiogroup" aria-labelledby="pergunta-forma">
         ${formas.map((f) => `<button class="forma forma-${f} ${estado.forma === f ? 'sel' : ''}" role="radio" aria-checked="${estado.forma === f}" data-acao="forma" data-forma="${f}">${FORMAS[f]}</button>`).join('')}
       </div>
-      ${resgate ? valor : ''}
-      ${estado.forma === 'a_pagar' ? `
-        <label class="campo">Nome do médium que vai pagar depois (obrigatório)
-          <input id="campo-cliente" autocomplete="off" autocapitalize="words" list="nomes-hoje" maxlength="60" value="${esc(estado.cliente)}"></label>
-        <datalist id="nomes-hoje">${nomesHoje.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-        <p class="alerta av">O pagamento precisa ser feito <b>hoje</b>, na retirada.</p>` : ''}
-      ${pendentes.length ? `
-        <fieldset class="opcoes">
-          <legend class="rotulo">De quem é esta ficha?</legend>
-          ${pendentes.map((f) => `<label class="opcao"><input type="radio" name="ficha-paga" value="${esc(f.id)}" ${estado.fichaPaga === f.id ? 'checked' : ''}>
-            <span>${esc(f.cliente)}<br><span class="sutil">${f.itens.map((i) => i.quantidade + '× ' + esc(i.produto_nome)).join(', ')} · ${hora(f.criado_em)} · ${esc(f.numero_pedido)}</span></span></label>`).join('')}
-          <label class="opcao"><input type="radio" name="ficha-paga" value="nenhuma" ${estado.fichaPaga === 'nenhuma' ? 'checked' : ''}>Não está na lista</label>
-        </fieldset>` : ''}
+      ${estado.forma === 'a_pagar' ? '<p class="alerta av">Fica <b>a pagar</b>: o pagamento é feito hoje, na retirada.</p>' : ''}
       ${cartao ? `<p class="alerta info">Cobre <b>${reais(total)}</b> na maquininha do ${esc(ponto)}.</p>` : ''}
       ${estado.forma === 'dinheiro' ? `
         <div class="dinheiro">
-          <label class="campo">Quanto o cliente entregou?
+          <label class="campo">${resgate ? 'Quanto entregou?' : 'Quanto o cliente entregou?'}
             <input id="campo-entregue" inputmode="decimal" autocomplete="off" placeholder="Ex.: 20,00…" value="${esc(estado.entregue)}" aria-describedby="troco">
           </label>
         </div>
@@ -925,16 +1014,18 @@ function renderPagamento() {
           ${notas.map((v) => `<button class="btn" data-acao="entregue" data-valor="${v}">${reais(v).replace(',00', '')}</button>`).join('')}
         </div>
         <div class="troco" id="troco" aria-live="polite" hidden></div>` : ''}
+      ${estado.modo !== 'normal' ? '<p class="sutil" style="margin:0;text-align:center">Fichas só são registradas com internet.</p>' : ''}
     </div>
     <div class="rodape"><button id="btn-confirmar" class="btn ${classe} grande w100" data-acao="confirmar" disabled>${rodape}</button></div>`;
   atualizarPagamentoUI();
 }
 
 function atualizarPagamentoUI() {
-  const total = totalCarrinho();
-  let ok = !!estado.forma && estado.carrinho.length > 0;
-  if (estado.forma === 'a_pagar' && !String(estado.cliente || '').trim()) ok = false;
-  if (estado.qtdPendentes && !estado.fichaPaga) ok = false;
+  const total = totalPagamento();
+  const resgate = estado.modo === 'ficha_resgate';
+  let ok = !!estado.forma && (resgate ? !!estado.reserva : estado.carrinho.length > 0);
+  if (estado.modo === 'ficha_venda' && !nomeCliente()) ok = false;
+  if (estado.enviando) ok = false;
   if (estado.forma === 'dinheiro') {
     const entregue = lerReais(estado.entregue);
     const troco = $('#troco');
@@ -961,6 +1052,8 @@ function atualizarPagamentoUI() {
 }
 
 function confirmarVenda() {
+  if (estado.modo === 'ficha_venda') { enviarFicha(); return; }
+  if (estado.modo === 'ficha_resgate') { enviarResgate(estado.forma); return; }
   const ap = LS.get('aparelho', null);
   if (!ap || !estado.forma || !estado.carrinho.length) return;
   if (!estado.ponto) { mostrar('turno'); return; }
@@ -968,11 +1061,6 @@ function confirmarVenda() {
   const dinheiro = estado.forma === 'dinheiro';
   const entregue = dinheiro ? lerReais(estado.entregue) : null;
   if (dinheiro && (isNaN(entregue) || entregue < total)) return;
-  const semReceber = estado.forma === 'a_pagar' || estado.forma === 'ja_pago';
-  const cliente = String(estado.cliente || '').trim().replace(/\s+/g, ' ');
-  if (estado.forma === 'a_pagar' && !cliente) return;
-  const fichaPaga = estado.modo === 'ficha_resgate' && estado.fichaPaga && estado.fichaPaga !== 'nenhuma'
-    ? fichasPendentes().find((f) => f.id === estado.fichaPaga) : null;
   const num = proximoNumero(estado.ponto);
   const venda = {
     id: uuid(),
@@ -980,23 +1068,15 @@ function confirmarVenda() {
     criado_em: agoraISO(),
     ponto: estado.ponto,
     operador: estado.operador,
-    cliente: estado.forma === 'a_pagar' ? cliente : (fichaPaga ? fichaPaga.cliente : ''),
-    ficha_paga_id: fichaPaga ? fichaPaga.id : '',
-    tipo: estado.modo,
+    tipo: 'normal',
     forma_pagamento: estado.forma,
     total_centavos: total,
-    valor_recebido_centavos: semReceber ? 0 : total,
+    valor_recebido_centavos: total,
     dinheiro_entregue_centavos: dinheiro ? entregue : null,
     troco_centavos: dinheiro ? entregue - total : null,
-    itens: estado.carrinho.map((i) => ({
-      produto_id: i.produto.id,
-      produto_nome: i.produto.nome,
-      categoria: i.produto.categoria,
-      quantidade: i.qtd,
-      preco_unitario_centavos: i.produto.preco_centavos
-    }))
+    itens: itensDoCarrinho()
   };
-  // A venda vai para a fila local ANTES de qualquer envio.
+  // A venda comum vai para a fila local ANTES de qualquer envio (funciona sem internet).
   try {
     const fila = LS.get('fila_vendas', []);
     fila.push(venda);
@@ -1009,49 +1089,210 @@ function confirmarVenda() {
   const h = historico();
   h.vendas.push(Object.assign({ status: 'confirmada' }, venda));
   salvarHistorico(h);
+  limparPosVenda(venda);
+  mostrar('confirmado');
+  sincronizar();
+}
 
+function itensDoCarrinho() {
+  return estado.carrinho.map((i) => ({
+    produto_id: i.produto.id,
+    produto_nome: i.produto.nome,
+    categoria: i.produto.categoria,
+    quantidade: i.qtd,
+    preco_unitario_centavos: i.produto.preco_centavos
+  }));
+}
+
+function limparPosVenda(venda) {
   estado.ultimaVenda = venda;
   estado.carrinho = [];
   estado.forma = null;
   estado.entregue = '';
   estado.cliente = '';
-  estado.fichaPaga = null;
+  estado.reserva = null;
+  estado.busca = '';
+  estado.envio = null;
+  estado.enviando = false;
   estado.modo = 'normal';  // R13: volta para o modo Venda
+}
+
+/* ---------- Fichas: registradas direto na planilha (só com internet) ---------- */
+
+// Na primeira tentativa cria id, número e hora; "Tentar de novo" reusa os mesmos, e a planilha
+// reconhece o reenvio em vez de duplicar. O número é gasto já na primeira tentativa.
+function baseEnvio() {
+  if (!estado.envio) {
+    const num = proximoNumero(estado.ponto);
+    try { LS.set('contador', num.contador); } catch (e) { /* ignora */ }
+    estado.envio = { id: uuid(), numero: num.numero, criado_em: agoraISO() };
+  }
+  return estado.envio;
+}
+
+function marcarEnviando(sim) {
+  document.querySelectorAll('#btn-confirmar, [data-acao="confirmar-resgate"]').forEach((b) => {
+    if (sim) {
+      b.dataset.texto = b.textContent;
+      b.textContent = 'Registrando na planilha…';
+      b.disabled = true;
+    } else if (b.dataset.texto) {
+      b.textContent = b.dataset.texto;
+      b.disabled = false;
+    }
+  });
+  if (!sim && estado.tela === 'pagamento') atualizarPagamentoUI();
+}
+
+async function enviarOnline(chamada, aoConcluir, falha) {
+  estado.enviando = true;
+  marcarEnviando(true);
+  try {
+    await chamada();
+  } catch (e) {
+    estado.enviando = false;
+    marcarEnviando(false);
+    estado.folhaOk = null;
+    if (e.rede) {
+      abrirFolha(`
+        <h2 id="folha-titulo">Sem internet: ${esc(falha.titulo)}</h2>
+        <p class="alerta erro">${esc(falha.texto)}</p>
+        <button class="btn prim grande w100" data-acao="${falha.repetir}">Tentar de novo</button>
+        <button class="btn w100" data-acao="fechar-folha">Voltar</button>`);
+    } else if (/já foi retirada/.test(e.message)) {
+      abrirFolha(`
+        <h2 id="folha-titulo">Esta reserva já foi retirada</h2>
+        <p class="alerta erro">${esc(e.message)} Não entregue os produtos de novo.</p>
+        <button class="btn prim grande w100" data-acao="voltar-lista">Voltar à lista</button>`);
+    } else {
+      abrirFolha(`
+        <h2 id="folha-titulo">${esc(falha.titulo.charAt(0).toUpperCase() + falha.titulo.slice(1))}</h2>
+        <p class="alerta erro">${esc(e.message)}</p>
+        <button class="btn prim grande w100" data-acao="fechar-folha">Entendi</button>`);
+    }
+    return;
+  }
+  aoConcluir();
+}
+
+function concluirOnline(venda) {
+  const h = historico();
+  h.vendas.push(Object.assign({ status: 'confirmada', online: true }, venda));
+  salvarHistorico(h);
+  limparPosVenda(venda);
+  fecharFolha();
   mostrar('confirmado');
-  sincronizar();
+  carregarReservas();
+}
+
+function enviarFicha() {
+  const ap = LS.get('aparelho', null);
+  if (!ap || !estado.forma || !estado.carrinho.length || estado.enviando) return;
+  if (!estado.ponto) { mostrar('turno'); return; }
+  const cliente = nomeCliente();
+  if (!cliente) return;
+  const total = totalCarrinho();
+  const dinheiro = estado.forma === 'dinheiro';
+  const entregue = dinheiro ? lerReais(estado.entregue) : null;
+  if (dinheiro && (isNaN(entregue) || entregue < total)) return;
+  const b = baseEnvio();
+  const venda = {
+    id: b.id,
+    numero_pedido: b.numero,
+    criado_em: b.criado_em,
+    ponto: estado.ponto,
+    operador: estado.operador,
+    cliente,
+    tipo: 'ficha_venda',
+    forma_pagamento: estado.forma,
+    total_centavos: total,
+    valor_recebido_centavos: estado.forma === 'a_pagar' ? 0 : total,
+    dinheiro_entregue_centavos: dinheiro ? entregue : null,
+    troco_centavos: dinheiro ? entregue - total : null,
+    itens: itensDoCarrinho()
+  };
+  enviarOnline(() => apiAparelho('registrar_ficha', { venda }), () => concluirOnline(venda), {
+    titulo: 'a reserva NÃO foi registrada',
+    texto: 'Não entregue os vale cards. Se o cliente já pagou no Pix ou no cartão, toque em “Tentar de novo” assim que a internet voltar.',
+    repetir: 'confirmar'
+  });
+}
+
+function enviarResgate(forma) {
+  const r = estado.reserva;
+  if (!r || estado.enviando || !forma) return;
+  if (!estado.ponto) { mostrar('turno'); return; }
+  const total = r.total_centavos;
+  const dinheiro = forma === 'dinheiro';
+  const entregue = dinheiro ? lerReais(estado.entregue) : null;
+  if (dinheiro && (isNaN(entregue) || entregue < total)) return;
+  const pagaAgora = FORMAS_PAGAS.indexOf(forma) >= 0;
+  const b = baseEnvio();
+  const dados = {
+    id: b.id, numero_pedido: b.numero, criado_em: b.criado_em, ponto: estado.ponto, operador: estado.operador,
+    reserva_id: r.id, forma_pagamento: forma, dinheiro_entregue_centavos: dinheiro ? entregue : null
+  };
+  const venda = {
+    id: b.id,
+    numero_pedido: b.numero,
+    criado_em: b.criado_em,
+    ponto: estado.ponto,
+    operador: estado.operador,
+    cliente: r.cliente,
+    reserva_id: r.id,
+    reserva_numero: r.numero_pedido,
+    tipo: 'ficha_resgate',
+    forma_pagamento: forma,
+    total_centavos: total,
+    valor_recebido_centavos: pagaAgora ? total : 0,
+    dinheiro_entregue_centavos: dinheiro ? entregue : null,
+    troco_centavos: dinheiro ? entregue - total : null,
+    itens: r.itens.map((i) => ({
+      produto_id: i.produto_id, produto_nome: i.produto_nome, categoria: i.categoria,
+      quantidade: i.quantidade, preco_unitario_centavos: i.preco_unitario_centavos
+    }))
+  };
+  enviarOnline(() => apiAparelho('resgatar_reserva', dados), () => concluirOnline(venda), {
+    titulo: 'o resgate NÃO foi registrado',
+    texto: 'Não entregue os produtos ainda. Toque em “Tentar de novo” assim que a internet voltar.',
+    repetir: r.paga ? 'confirmar-resgate' : 'confirmar'
+  });
 }
 
 /* =========================================================================
  * Tela 4: venda registrada
  * ========================================================================= */
 
-const TITULO_CONFIRMADO = { normal: 'Venda registrada', ficha_venda: 'Fichas registradas', ficha_resgate: 'Resgate registrado' };
+const TITULO_CONFIRMADO = { normal: 'Venda registrada', ficha_venda: 'Reserva registrada', ficha_resgate: 'Resgate registrado' };
 
 function renderConfirmado() {
   const v = estado.ultimaVenda;
   if (!v) { mostrar('venda'); return; }
+  const n = v.itens.reduce((s, i) => s + i.quantidade, 0);
+  const cards = n + ' vale card' + (n === 1 ? '' : 's');
   let faixa = '';
+  let cabeca = `<div><div class="rotulo">Pedido</div><div class="num-pedido">${esc(v.numero_pedido)}</div></div>`;
   if (v.tipo === 'ficha_venda') {
-    const n = v.itens.reduce((s, i) => s + i.quantidade, 0);
-    faixa = `<div class="faixa-modo ficha_venda grande">Entregar ${n} vale card${n === 1 ? '' : 's'} e separar no expositor: ${v.itens.map((i) => i.quantidade + ' ' + esc(i.produto_nome.toLowerCase())).join(', ')}</div>`;
+    cabeca = `<div><div class="rotulo">Reserva de</div><div class="nome-grande">${esc(v.cliente)}</div><div class="sutil">Pedido ${esc(v.numero_pedido)}</div></div>`;
+    faixa = `<div class="faixa-modo ficha_venda grande">Entregar ${cards} e separar no expositor: ${v.itens.map((i) => i.quantidade + ' ' + esc(i.produto_nome.toLowerCase())).join(', ')}</div>`;
   } else if (v.tipo === 'ficha_resgate') {
-    faixa = '<div class="faixa-modo ficha_resgate grande">Recolha o vale card e entregue os produtos</div>';
+    cabeca = `<div><div class="rotulo">Entregar para</div><div class="nome-grande">${esc(v.cliente)}</div><div class="sutil">Pedido ${esc(v.numero_pedido)}</div></div>`;
+    faixa = `<div class="faixa-modo ficha_resgate grande">Recolha ${cards} e entregue os produtos</div>`;
   }
   let pagto = reais(v.total_centavos) + ' · ' + FORMAS[v.forma_pagamento];
-  if (v.forma_pagamento === 'a_pagar') pagto = reais(v.total_centavos) + ' · <b>A pagar · ' + esc(v.cliente) + '</b>';
-  else if (v.forma_pagamento === 'ja_pago') pagto = 'Ficha já paga · nada a cobrar';
-  else if (v.tipo === 'ficha_resgate' && v.cliente) pagto += ' · pago por <b>' + esc(v.cliente) + '</b>';
+  if (v.forma_pagamento === 'a_pagar') pagto = reais(v.total_centavos) + ' · <b>A pagar</b> (paga na retirada)';
+  else if (v.forma_pagamento === 'ja_pago') pagto = 'Reserva já paga · nada a cobrar';
   $('#tela-confirmado').className = 'tela';
   $('#tela-confirmado').innerHTML = `
     <div class="corpo confirmado">
-      <div class="ok-circulo"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></div>
+      <div class="ok-circulo ${v.tipo === 'ficha_resgate' ? 'resg' : ''}"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></div>
       <h1 role="status">${TITULO_CONFIRMADO[v.tipo]}</h1>
-      <div><div class="rotulo">Pedido</div><div class="num-pedido">${esc(v.numero_pedido)}</div></div>
+      ${cabeca}
       ${faixa}
       <ul class="itens-g">${v.itens.map((i) => `<li>${i.quantidade}× ${esc(i.produto_nome)}</li>`).join('')}</ul>
       <p class="sutil" style="font-size:17px;margin:0">${pagto}</p>
       ${v.forma_pagamento === 'dinheiro' ? `<div class="troco">Devolver de troco<b>${reais(v.troco_centavos)}</b></div>` : ''}
-      <p class="sutil" id="sync-confirmado" style="margin:0"></p>
+      <p class="sutil" id="sync-confirmado" style="margin:0">${v.online ? 'Registrada na planilha' : ''}</p>
     </div>
     <div class="rodape"><button class="btn prim grande w100" data-acao="nova-venda">Nova venda</button></div>`;
 }
@@ -1067,9 +1308,8 @@ function renderHistorico() {
   const vendas = h.vendas.slice().reverse();
   const conf = h.vendas.filter((v) => v.status !== 'cancelada');
   const totalDia = conf.reduce((s, v) => s + v.valor_recebido_centavos, 0);
-  // Fichas "a pagar" já pagas na retirada (neste aparelho ou, com internet, em outro).
-  const pagas = new Set(conf.filter((v) => v.ficha_paga_id).map((v) => v.ficha_paga_id));
-  (estado.fichasServidor || []).forEach((f) => { if (f.paga) pagas.add(f.id); });
+  // Situação das reservas (retirada, paga) vem da lista do servidor, quando há internet.
+  const reservas = new Map((estado.reservas || []).map((r) => [r.id, r]));
 
   $('#tela-historico').className = 'tela';
   $('#tela-historico').innerHTML = `
@@ -1091,10 +1331,19 @@ function renderHistorico() {
           else if (fila) situacao = '<span class="tag pendente">Aguardando internet</span>';
           else situacao = '<span class="tag ok">Enviada</span>';
           let forma = FORMAS[v.forma_pagamento];
-          if (v.forma_pagamento === 'a_pagar') {
-            forma = 'A pagar · <b>' + esc(v.cliente) + '</b>' + (cancelada ? '' : (pagas.has(v.id)
-              ? ' <span class="tag ok">Paga na retirada</span>' : ' <span class="tag pendente">Pendente</span>'));
-          } else if (v.tipo === 'ficha_resgate' && v.cliente) forma += ' · pago por <b>' + esc(v.cliente) + '</b>';
+          if (v.tipo === 'ficha_venda') {
+            forma += ' · <b>' + esc(v.cliente) + '</b>';
+            const r = reservas.get(v.id);
+            if (r && !cancelada) {
+              forma += r.retirada
+                ? ` <span class="tag ok">Retirada às ${hora(r.resgate.criado_em)}</span>`
+                : ' <span class="tag pendente">Aguardando retirada</span>';
+              if (r.a_pagar) forma += r.paga ? ' <span class="tag ok">Paga na retirada</span>' : '';
+            }
+          } else if (v.tipo === 'ficha_resgate' && v.cliente) {
+            forma = (v.reserva_numero ? `Reserva de <b>${esc(v.cliente)}</b> (${esc(v.reserva_numero)})` : `Reserva de <b>${esc(v.cliente)}</b>`) +
+              ' · ' + FORMAS[v.forma_pagamento];
+          }
           const valor = v.forma_pagamento === 'ja_pago' ? 'Ficha já paga' : reais(v.total_centavos);
           return `
           <li class="venda ${cancelada ? 'cancelada' : ''}">
@@ -1118,6 +1367,16 @@ const MOTIVOS = ['Lançada errado', 'Cliente desistiu', 'Forma de pagamento erra
 function pedirCancelamento(id) {
   const v = historico().vendas.find((x) => x.id === id);
   if (!v) return;
+  // Reserva já retirada não pode ser cancelada antes do resgate (a planilha também confere).
+  const r = v.tipo === 'ficha_venda' ? acharReserva(v.id) : null;
+  if (r && r.retirada) {
+    estado.folhaOk = null;
+    abrirFolha(`
+      <h2 id="folha-titulo">Não dá para cancelar a reserva ${esc(v.numero_pedido)}</h2>
+      <p class="alerta av">A reserva de ${esc(r.cliente)} já foi retirada (pedido ${esc(r.resgate.numero_pedido)}). Para desfazer, cancele primeiro o resgate; depois a reserva pode ser cancelada.</p>
+      <button class="btn prim grande w100" data-acao="fechar-folha">Entendi</button>`);
+    return;
+  }
   const tipo = v.tipo === 'ficha_venda' ? ' · Venda de ficha' : v.tipo === 'ficha_resgate' ? ' · Resgate de ficha' : '';
   const quem = v.cliente ? ' · ' + esc(v.cliente) : '';
   const naMaquininha = ['debito', 'credito', 'pix'].indexOf(v.forma_pagamento) >= 0;
@@ -1341,7 +1600,7 @@ function renderResumo() {
       <div class="destaque">${reais(recebido('P1') + recebido('P2'))}</div>
       <div class="sutil">${qtd} venda(s) · ${cancs.length} cancelamento(s)</div></div>
     <div class="dupla">${cartaoPonto('P1')}${cartaoPonto('P2')}</div>
-    ${cartaoFichasAPagar(r, false)}
+    ${r.reservas ? cartaoReservas(r) : cartaoFichasAPagar(r, false)}
     <div class="cartao"><h3>Mais vendidos</h3>
       ${r.por_produto.length ? `<table class="tabela">
         <thead><tr><th>Produto</th><th class="n">Qtd</th><th class="n">Total</th></tr></thead>
@@ -1375,6 +1634,38 @@ function cartaoFichasAPagar(r, compacto) {
       ${pendente ? '<p class="sutil" style="margin:6px 0 0">Ficou pendente no fim do dia? Cobre a pessoa e anote na observação do fechamento.</p>' : ''}`
       : '<p class="sutil" style="margin:0">Nenhuma ficha “a pagar” neste dia.</p>'}
   </div>`;
+}
+
+// Reservas do dia: não retiradas primeiro, com a situação da retirada e do pagamento.
+function cartaoReservas(r) {
+  const lista = r.reservas.slice().sort((a, b) => (a.retirada - b.retirada) || (a.criado_em < b.criado_em ? -1 : 1));
+  const retiradas = lista.filter((x) => x.retirada).length;
+  const aPagar = lista.filter((x) => !x.paga).reduce((s, x) => s + x.total_centavos, 0);
+  return `<div class="cartao"><h3>Reservas do dia</h3>
+    ${lista.length ? `
+      <div class="dupla" style="margin-bottom:8px">
+        <div><div class="rotulo">Retiradas</div><div class="destaque" style="font-size:28px">${retiradas} de ${lista.length}</div></div>
+        <div><div class="rotulo">A pagar pendente</div><div class="destaque" style="font-size:28px;${aPagar ? 'color:var(--aviso)' : ''}">${reais(aPagar)}</div></div>
+      </div>
+      ${lista.map((x) => `<div class="linha"><span><b>${esc(x.cliente)}</b><br>
+        <span class="sutil">${textoItens(x.itens)} · ${esc(x.numero_pedido)} · ${hora(x.criado_em)}</span></span>
+        <span class="tags-col">${x.retirada
+          ? `<span class="tag ok">Retirada · ${esc(x.resgate.ponto)} ${hora(x.resgate.criado_em)}</span>`
+          : '<span class="tag pendente">Não retirada</span>'}
+          ${!x.paga ? '<span class="tag pendente">A pagar</span>' : (x.a_pagar ? `<span class="tag ok">Paga · ${FORMAS[x.resgate.forma_pagamento] || ''}</span>` : '')}</span></div>`).join('')}`
+      : '<p class="sutil" style="margin:0">Nenhuma reserva neste dia.</p>'}
+  </div>`;
+}
+
+function reservasNoFechamento(r) {
+  const naoRetiradas = r.reservas.filter((x) => !x.retirada);
+  const pend = r.reservas.filter((x) => !x.paga);
+  const valorPend = pend.reduce((s, x) => s + x.total_centavos, 0);
+  return `
+    <div class="linha"><span>Reservas não retiradas</span><b>${naoRetiradas.length || 'nenhuma'}</b></div>
+    ${naoRetiradas.length ? `<ul class="lista-simples">${naoRetiradas.map((x) =>
+      `<li>${esc(x.cliente)} · ${esc(x.numero_pedido)} · ${x.paga ? 'paga' : '<b>a pagar ' + reais(x.total_centavos) + '</b>'}</li>`).join('')}</ul>` : ''}
+    <div class="linha"><span>Fichas a pagar pendentes</span><b class="n">${pend.length ? pend.length + ' · ' + reais(valorPend) : 'nenhuma'}</b></div>`;
 }
 
 function listaCancelamentos(lista) {
@@ -1453,7 +1744,7 @@ function renderFechamento() {
     </section>
     <section class="cartao">
       <h3 class="passo"><i>5</i>Conferir e salvar</h3>
-      ${cartaoFichasAPagar(r, true)}
+      ${r.reservas ? reservasNoFechamento(r) : cartaoFichasAPagar(r, true)}
       <div class="linha"><span>Cancelamentos</span><b>${r.pontos.P1.cancelamentos.length + r.pontos.P2.cancelamentos.length}</b></div>
       ${listaCancelamentos(r.pontos.P1.cancelamentos.concat(r.pontos.P2.cancelamentos))}
       <label class="campo" style="margin-top:10px">Observação
@@ -2040,7 +2331,23 @@ const ACOES = {
     atualizarBotaoTurno(form);
   },
   sincronizar: () => { estado.ultimoCatalogo = 0; sincronizar(true); },
-  modo: (el) => { estado.modo = el.dataset.modo; renderVenda(); },
+  modo: (el) => {
+    estado.modo = el.dataset.modo;
+    estado.busca = '';
+    renderVenda();
+    if (estado.modo === 'ficha_resgate') carregarReservas();
+  },
+  'abrir-reserva': (el) => abrirReserva(el.dataset.id),
+  'confirmar-resgate': () => enviarResgate('ja_pago'),
+  'atualizar-reservas': () => carregarReservas(),
+  'voltar-lista': () => {
+    fecharFolha();
+    estado.reserva = null;
+    estado.envio = null;
+    estado.modo = 'ficha_resgate';
+    mostrar('venda');
+    carregarReservas();
+  },
   adicionar: (el) => adicionar(el.dataset.id),
   remover: (el) => remover(el.dataset.id),
   limpar: () => limparPedido(),
@@ -2049,14 +2356,9 @@ const ACOES = {
     estado.forma = null;
     estado.entregue = '';
     estado.cliente = '';
-    estado.fichaPaga = null;
+    estado.envio = null;
     mostrar('pagamento');
-    // No P1, busca as fichas "a pagar" de hoje de todos os aparelhos (para o nome na venda e no resgate).
-    if (estado.ponto === 'P1' && estado.modo !== 'normal') {
-      atualizarFichasServidor().then(() => {
-        if (estado.tela === 'pagamento' && FORMAS_PAGAS.indexOf(estado.forma) >= 0) renderPagamento();
-      });
-    }
+    if (estado.modo === 'ficha_venda') { const c = $('#campo-cliente'); if (c) c.focus(); }
   },
   forma: (el) => {
     estado.forma = el.dataset.forma;
@@ -2069,11 +2371,11 @@ const ACOES = {
     $('#campo-entregue').value = estado.entregue;
     atualizarPagamentoUI();
   },
-  confirmar: () => confirmarVenda(),
+  confirmar: () => { fecharFolha(); confirmarVenda(); },
   'nova-venda': () => { estado.modo = 'normal'; mostrar('venda'); },
   historico: () => {
     mostrar('historico');
-    atualizarFichasServidor().then(() => { if (estado.tela === 'historico') renderHistorico(); });
+    carregarReservas();
   },
   cancelar: (el) => pedirCancelamento(el.dataset.id),
   logout: () => sairComCuidado(async () => {
@@ -2168,6 +2470,9 @@ document.addEventListener('input', (e) => {
   } else if (el.id === 'campo-cliente') {
     estado.cliente = el.value;
     atualizarPagamentoUI();
+  } else if (el.id === 'busca-reservas') {
+    estado.busca = el.value;
+    atualizarListaReservas();
   } else if (el.name === 'nome' && el.closest('form[data-form="turno"]')) {
     $('#erro-turno').hidden = true;
     el.removeAttribute('aria-invalid');
@@ -2198,9 +2503,6 @@ document.addEventListener('change', (e) => {
     carregarAbaAdmin(true);
   } else if (el.name === 'ponto' && el.closest('form[data-form="turno"]')) {
     atualizarBotaoTurno(el.closest('form'));
-  } else if (el.name === 'ficha-paga') {
-    estado.fichaPaga = el.value;
-    atualizarPagamentoUI();
   } else if (el.closest('form[data-form="cancelar"]')) {
     atualizarFormCancelar(el.closest('form'));
   }

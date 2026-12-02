@@ -453,3 +453,28 @@ dialog.folha::backdrop { background: rgba(0, 0, 0, .6); }
 @media (min-width: 700px) {
   .grade { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
 }
+
+/* ---------- Reservas (resgate de ficha) ---------- */
+.reservas { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; }
+.reservas .busca input { min-height: 52px; }
+#lista-reservas { display: flex; flex-direction: column; gap: 10px; }
+.contagem { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; color: var(--tx2); }
+.res {
+  width: 100%; text-align: left; cursor: pointer; touch-action: manipulation;
+  background: var(--sf); color: var(--tx); border: 2px solid var(--borda); border-radius: 14px;
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 4px;
+}
+.res:active { transform: scale(.99); }
+.res .l { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.res .quem-res { flex: 1; min-width: 0; font-size: 21px; font-weight: 800; overflow-wrap: anywhere; }
+.res .itens-res { font-size: 17px; font-weight: 600; }
+.res.apagar { border-color: var(--aviso); }
+.sem-rede { display: flex; flex-direction: column; gap: 12px; text-align: center; padding: 24px 4px; }
+.sem-rede h2 { margin: 0; font-size: 22px; }
+.sem-rede p { margin: 0; font-size: 16px; }
+.nome-grande { font-size: 34px; font-weight: 900; line-height: 1.1; overflow-wrap: anywhere; }
+.folha-conteudo .nome-grande { font-size: 30px; }
+.nome-reserva { font-size: 24px; font-weight: 800; overflow-wrap: anywhere; }
+.troco.neutro { background: var(--sf2); color: var(--tx); }
+.ok-circulo.resg { background: var(--resg); color: var(--resgtx); }
+.tags-col { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }

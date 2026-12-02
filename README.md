@@ -65,10 +65,18 @@ A letra dele não é reaproveitada.
 
 ## Fichas de reserva
 
-- **P2 (público):** paga na hora. No resgate, "Já pago".
-- **P1 (médiuns):** paga na hora ou fica **"A pagar"**, com o nome do médium (obrigatório). O pagamento é feito no
-  mesmo dia, na retirada: o atendente escolhe a forma e toca no nome de quem está pagando.
-- O **Resumo** e o **Fechamento** mostram as fichas "a pagar" do dia, com nome e situação (pendente ou paga).
+Desenho aprovado no [croqui V3](croqui/croqui-v3.html).
+
+- **Só com internet:** vender e resgatar ficha exigem internet. Sem internet o app avisa e não registra
+  (não entregue o vale card nem os produtos). A venda comum continua funcionando sem internet.
+- **Venda de ficha = reserva com nome:** o nome de quem reserva é obrigatório, no P1 e no P2.
+  P2 paga na hora; P1 pode pagar na hora ou ficar **"A pagar"** (paga no mesmo dia, na retirada).
+  O vale card impresso continua sendo entregue.
+- **Resgatar ficha:** mostra a lista de reservas do dia dos dois pontos (com busca por nome ou pedido).
+  Reserva paga: toque no cartão → **Confirmar resgate**. Reserva a pagar: toque no cartão → forma de pagamento,
+  cobrada na maquininha do ponto onde a retirada acontece. A reserva sai inteira, de uma vez, e só uma vez.
+- **Cancelar:** uma reserva já retirada só pode ser cancelada depois de cancelar o resgate.
+- O **Resumo** e o **Fechamento** mostram as reservas do dia, as não retiradas e as fichas a pagar pendentes.
 
 ## Categorias e produtos
 

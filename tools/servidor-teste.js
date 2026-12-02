@@ -116,6 +116,7 @@ const contexto = {
     formatDate: (d, fuso, padrao) => {
       const p = partesData(d, fuso || FUSO_PADRAO);
       if (padrao === 'yyyy-MM-dd') return `${p.year}-${p.month}-${p.day}`;
+      if (padrao === 'HH:mm') return `${p.hour}:${p.minute}`;
       if (padrao === "yyyy-MM-dd'T'HH:mm:ssXXX") return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${p.off}`;
       throw new Error('Formato não simulado: ' + padrao);
     }

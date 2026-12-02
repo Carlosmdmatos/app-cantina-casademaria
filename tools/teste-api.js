@@ -199,6 +199,51 @@ function venda(over) {
   confere('refazer substitui (uma linha por ponto/dia)', planilha2.fechamentos.length === 3 && planilha2.caixa_dinheiro.length === 2, planilha2.fechamentos.length);
   confere('versão anterior registrada no log', planilha2.log_admin.some((l) => l[2] === 'fechamento_refeito'));
 
+  console.log('Reservas com nome (só com internet)');
+  const reservaP2 = venda({ ponto: 'P2', tipo: 'ficha_venda', forma_pagamento: 'pix', numero_pedido: 'P2-B010', cliente: ' João  Silva ' });
+  r = await chamar('registrar_ficha', { venda: Object.assign({}, reservaP2, { cliente: '' }) }, t2);
+  confere('reserva sem nome é recusada', !r.ok && /nome/.test(r.erro), r);
+  r = await chamar('registrar_ficha', { venda: reservaP2 }, t2);
+  confere('reserva paga no P2 registrada', r.ok && r.dados.id === reservaP2.id, r);
+  r = await chamar('registrar_ficha', { venda: reservaP2 }, t2);
+  confere('reenvio da reserva não duplica', r.ok && r.dados.duplicada, r);
+  r = await chamar('registrar_ficha', { venda: venda({ ponto: 'P2', tipo: 'ficha_venda', forma_pagamento: 'a_pagar', valor_recebido_centavos: 0, cliente: 'Ana' }) }, t2);
+  confere('P2 não reserva "a pagar"', !r.ok, r);
+  const reservaP1 = venda({ tipo: 'ficha_venda', forma_pagamento: 'a_pagar', valor_recebido_centavos: 0, numero_pedido: 'P1-A020', cliente: 'Clara' });
+  r = await chamar('registrar_ficha', { venda: reservaP1 }, t1);
+  confere('reserva "a pagar" no P1 registrada', r.ok, r);
+
+  r = await chamar('reservas', {}, t2);
+  const lista = r.dados.reservas;
+  const rv2 = lista.find((x) => x.id === reservaP2.id), rv1 = lista.find((x) => x.id === reservaP1.id);
+  confere('outro aparelho vê as reservas com nome e itens', rv2 && rv2.cliente === 'João Silva' && rv2.itens.length === 2 && rv1 && rv1.a_pagar, lista);
+  confere('reserva paga aparece como paga e não retirada', rv2.paga && !rv2.retirada && !rv1.paga, [rv2, rv1]);
+
+  const resg = (over) => Object.assign({ id: crypto.randomUUID(), numero_pedido: 'P1-A021', criado_em: new Date().toISOString(), operador: 'Teste', ponto: 'P1' }, over);
+  r = await chamar('resgatar_reserva', resg({ reserva_id: reservaP2.id, forma_pagamento: 'pix' }), t1);
+  confere('reserva paga não pode ser cobrada de novo', !r.ok && /já foi paga/.test(r.erro), r);
+  const rgOk = resg({ reserva_id: reservaP2.id, forma_pagamento: 'ja_pago' });
+  r = await chamar('resgatar_reserva', rgOk, t1);
+  confere('resgate da reserva do P2 feito no P1 (outro ponto)', r.ok && r.dados.cliente === 'João Silva' && r.dados.itens.length === 2, r);
+  r = await chamar('resgatar_reserva', rgOk, t1);
+  confere('reenvio do mesmo resgate não duplica', r.ok && r.dados.duplicada, r);
+  r = await chamar('resgatar_reserva', resg({ reserva_id: reservaP2.id, forma_pagamento: 'ja_pago' }), t2);
+  confere('a mesma reserva não sai duas vezes', !r.ok && /já foi retirada/.test(r.erro), r);
+  r = await chamar('cancelar_venda', { id: reservaP2.id, motivo: 'teste' }, t2);
+  confere('não cancela reserva já retirada', !r.ok && /Cancele primeiro o resgate/.test(r.erro), r);
+
+  r = await chamar('resgatar_reserva', resg({ reserva_id: reservaP1.id, forma_pagamento: 'ja_pago', ponto: 'P2' }), t2);
+  confere('reserva "a pagar" exige forma de pagamento', !r.ok && /a pagar/.test(r.erro), r);
+  r = await chamar('resgatar_reserva', resg({ reserva_id: reservaP1.id, forma_pagamento: 'dinheiro', dinheiro_entregue_centavos: 1000, ponto: 'P2' }), t2);
+  confere('dinheiro insuficiente no resgate é recusado', !r.ok, r);
+  const antes = (await chamar('resumo_dia', { data: hojeSP() }, adm)).dados.fichas_a_pagar_acumulado_centavos;
+  r = await chamar('resgatar_reserva', resg({ reserva_id: reservaP1.id, forma_pagamento: 'dinheiro', dinheiro_entregue_centavos: 2000, ponto: 'P2', numero_pedido: 'P2-B011' }), t2);
+  confere('reserva do P1 paga em dinheiro na retirada no P2, com troco', r.ok && r.dados.troco_centavos === 300 && r.dados.valor_recebido_centavos === 1700, r);
+  r = await chamar('resumo_dia', { data: hojeSP() }, adm);
+  confere('indicador de fichas a pagar cai mesmo pago no outro ponto', r.dados.fichas_a_pagar_acumulado_centavos === antes - 1700, [antes, r.dados.fichas_a_pagar_acumulado_centavos]);
+  const rs1 = r.dados.reservas.find((x) => x.id === reservaP1.id);
+  confere('resumo mostra a reserva retirada e paga', rs1 && rs1.retirada && rs1.paga && rs1.resgate.ponto === 'P2', rs1);
+
   console.log('Revogação');
   await chamar('aparelho_revogar', { id: p2.aparelho_id }, adm);
   r = await chamar('registrar_vendas', { vendas: [venda()] }, t2);

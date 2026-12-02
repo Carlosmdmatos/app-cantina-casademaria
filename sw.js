@@ -5,7 +5,7 @@
 // Assim o celular nunca fica preso numa versão antiga, mesmo que o CDN do GitHub Pages demore
 // alguns minutos para entregar a versão nova depois de uma publicação.
 // Aumentar VERSAO continua sendo recomendado a cada publicação (força a atualização completa).
-const VERSAO = 'cantina-v8';
+const VERSAO = 'cantina-v9';
 const ESPERA_REDE_MS = 3000;
 const ARQUIVOS = [
   './',
